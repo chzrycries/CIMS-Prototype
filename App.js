@@ -493,14 +493,13 @@ const InventorySummaryScreen = ({ products, setScreen, handleSync, isSyncing }) 
                     </TouchableOpacity>
 
                     {/* NEW QUICK ACTION BUTTON */}
+                    {/* Removed separate Stock Operations screen - use Edit Product screen for inline stock management */}
                     <TouchableOpacity
-              
                         style={[styles.summaryActionButton, { backgroundColor: WARNING_ORANGE }]}
-                        onPress={() => setScreen('stockTransaction')}
+                        onPress={() => setScreen('inventoryList')}
                     >
                         <Ionicons name="swap-horizontal-outline" size={22} color="#FFF" style={{ marginRight: 8 }} />
-        
-                        <Text style={styles.summaryActionButtonText}>Perform Stock Adjustment</Text>
+                        <Text style={styles.summaryActionButtonText}>Open Inventory List</Text>
                     </TouchableOpacity>
                 </View>
 
@@ -751,7 +750,7 @@ const InventoryListScreen = ({ products, setScreen, onEdit, onDelete }) => {
 };
 
 
-const AddEditForm = ({ product, handleSave, handleCancel, handleDelete }) => {
+const AddEditForm = ({ product, handleSave, handleCancel, handleDelete, handleStockTransaction, handleUndoStock, getLastStockChange }) => {
     // ... (AddEditForm content remains the same)
     const isEdit = !!product;
     const [name, setName] = useState(product ? product.name : '');
@@ -819,6 +818,101 @@ const AddEditForm = ({ product, handleSave, handleCancel, handleDelete }) => {
   
         );
     }, [product, handleDelete]);
+    
+    // Inline Stock Operations component (defined inside AddEditForm so it has access to styles)
+    const StockOpsInline = ({ product, onExecute, onUndo, getLastChange }) => {
+        const [type, setType] = useState('RECEIPT');
+        const [qty, setQty] = useState('');
+        const [notes, setNotes] = useState('');
+
+        useEffect(() => {
+            if (type === 'ADJUSTMENT_COUNT' && product) {
+                setQty(product.quantity.toString());
+            }
+        }, [type, product]);
+
+        const titleMap = {
+            RECEIPT: 'Receipt',
+            SALE: 'Sale',
+            ADJUSTMENT_LOSS: 'Loss/Damage',
+            ADJUSTMENT_MANUAL: 'Manual Adj',
+            ADJUSTMENT_COUNT: 'Stock Count',
+        };
+
+        const quantityLabel = type === 'ADJUSTMENT_COUNT'
+            ? 'New Total Quantity' : (type === 'ADJUSTMENT_MANUAL' ? 'Adjustment (+/-)' : (type === 'SALE' || type === 'ADJUSTMENT_LOSS' ? 'Quantity to Remove' : 'Quantity to Add'));
+
+        const handleExecute = () => {
+            const n = parseInt(qty, 10);
+            const isCount = type === 'ADJUSTMENT_COUNT';
+            if (type === 'ADJUSTMENT_MANUAL') {
+                if (isNaN(n) || qty.trim() === '' || qty.trim() === '-') {
+                    Alert.alert('Invalid Quantity', 'Enter a valid whole number for manual adjustment.');
+                    return;
+                }
+                if (n < 0 && product.quantity < Math.abs(n)) {
+                    Alert.alert('Insufficient Stock', `Only ${product.quantity} units available.`);
+                    return;
+                }
+            } else {
+                if (isNaN(n) || n <= 0) {
+                    Alert.alert('Invalid Quantity', 'Enter a positive whole number.');
+                    return;
+                }
+                if (!isCount && (type === 'SALE' || type === 'ADJUSTMENT_LOSS') && product.quantity < n) {
+                    Alert.alert('Insufficient Stock', `Only ${product.quantity} units available.`);
+                    return;
+                }
+            }
+
+            onExecute(type, n, isCount, notes || '');
+            // Clear inputs
+            setQty(''); setNotes('');
+        };
+
+        const last = getLastChange && getLastChange();
+
+        return (
+            <View>
+                <Text style={styles.label}>Transaction Type</Text>
+                <View style={styles.transactionTypeContainer}>
+                    {Object.keys(titleMap).map(k => (
+                        <TouchableOpacity key={k} style={[styles.chipTransaction, type === k && styles.chipTransactionActive]} onPress={() => setType(k)}>
+                            <Text style={[styles.chipTransactionText, type === k && styles.chipTransactionTextActive]}>{titleMap[k]}</Text>
+                        </TouchableOpacity>
+                    ))}
+                </View>
+
+                <Text style={styles.label}>{quantityLabel}</Text>
+                <TextInput style={styles.inputForm} value={qty} onChangeText={(t) => setQty(t.replace(/[^0-9-]/g, ''))} keyboardType='numeric' placeholder='Quantity' />
+                <Text style={styles.label}>Notes (optional)</Text>
+                <TextInput style={[styles.inputForm, { height: 80, textAlignVertical: 'top' }]} value={notes} onChangeText={setNotes} multiline />
+
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 12 }}>
+                    <TouchableOpacity style={[styles.saveButton, { flex: 1, marginRight: 8 }]} onPress={handleExecute}>
+                        <Text style={styles.saveButtonText}>Execute</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={[styles.cancelButton, { flex: 1 }]} onPress={() => { setQty(''); setNotes(''); }}>
+                        <Text style={styles.cancelButtonText}>Clear</Text>
+                    </TouchableOpacity>
+                </View>
+
+                {last && (
+                    <View style={{ marginTop: 12 }}>
+                        <Text style={styles.helperText}>Last change: {last.note || ''}</Text>
+                        <TouchableOpacity style={[styles.deleteButton, { marginTop: 8 }]} onPress={() => {
+                            Alert.alert('Confirm Undo', 'Are you sure you want to undo the last stock change for this product?', [
+                                { text: 'Cancel', style: 'cancel' },
+                                { text: 'Undo', style: 'default', onPress: onUndo }
+                            ]);
+                        }}>
+                            <Text style={styles.deleteButtonText}>Undo Last Change</Text>
+                        </TouchableOpacity>
+                    </View>
+                )}
+            </View>
+        );
+    };
     
     return (
         <KeyboardAvoidingView
@@ -897,6 +991,21 @@ Use 0 for out of stock.</Text>
  
                         <Text style={styles.deleteButtonText}>Delete Product</Text>
                     </TouchableOpacity>
+                )}
+
+                {/* Stock Operations Inline (only in Edit mode) */}
+                {isEdit && (
+                    <View style={{ marginTop: 16, padding: 12, borderRadius: 12, backgroundColor: GRAY_50, borderWidth: 1, borderColor: GRAY_200 }}>
+                        <Text style={[styles.formSubtitle, { marginBottom: 8 }]}>Stock Operations</Text>
+                        <StockOpsInline
+                            product={product}
+                            onExecute={(type, qty, isCount, notes) => {
+                                handleStockTransaction(product.id, type, qty, isCount, notes);
+                            }}
+                            onUndo={() => handleUndoStock && handleUndoStock(product.id)}
+                            getLastChange={() => getLastStockChange ? getLastStockChange(product.id) : null}
+                        />
+                    </View>
                 )}
             </ScrollView>
 
@@ -1163,6 +1272,8 @@ Use 0 for out of stock.</Text>
 const App = () => {
     // ⚠️ NEW: Use a ref to hold the mutable database connection object
     const dbRef = useRef(null); 
+    // Track the last stock change per product for undo operations (in-memory)
+    const lastStockChangeRef = useRef({});
 
     const [state, setState] = useState({
         isLoggedIn: false,
@@ -1506,6 +1617,19 @@ const App = () => {
                 [newQuantity, newLog, timestamp, productId]
             );
 
+            // Record last change for undo capability
+            try {
+                lastStockChangeRef.current[productId] = {
+                    prevQuantity: product.quantity,
+                    newQuantity,
+                    quantityChange,
+                    note: newLog,
+                    timestamp
+                };
+            } catch (e) {
+                console.warn('Failed to record last stock change for undo:', e);
+            }
+
             // Reload UI data
             await loadData();
 
@@ -1516,6 +1640,36 @@ const App = () => {
             Alert.alert("Error", "Failed to execute stock transaction. Please try again.");
         }
     }, [state.products, loadData]);
+
+    // Undo last stock change for a product (if available)
+    const handleUndoStock = useCallback(async (productId) => {
+        const db = dbRef.current;
+        if (!db) return;
+        const last = lastStockChangeRef.current[productId];
+        if (!last) {
+            Alert.alert('Nothing to undo', 'No recent stock change found for this product.');
+            return;
+        }
+
+        try {
+            const timestamp = new Date().toISOString();
+            const undoNote = `Undo: Reverted ${last.quantityChange >= 0 ? '+'+last.quantityChange : last.quantityChange} change. Original note: ${last.note}`;
+
+            await db.runAsync(
+                `UPDATE products SET quantity = ?, last_transaction_note = ?, updated_at = ?, is_synced = 0 WHERE id = ?;`,
+                [last.prevQuantity, undoNote, timestamp, productId]
+            );
+
+            // Clear the last change record for this product
+            delete lastStockChangeRef.current[productId];
+
+            await loadData();
+            Alert.alert('Undo Successful', `Reverted last stock change for product ID ${productId}.`);
+        } catch (e) {
+            console.error('Failed to undo stock change:', e);
+            Alert.alert('Error', 'Failed to undo stock change.');
+        }
+    }, [loadData]);
 
 
     // --- Render Logic (from DRAFT 1) --- 
@@ -1562,17 +1716,13 @@ const App = () => {
                         handleSave={handleEditProduct} 
                         handleCancel={() => setScreen('inventoryList')} 
                         handleDelete={handleDeleteProduct} 
-                        product={state.selectedProduct} 
+                        product={state.selectedProduct}
+                        handleStockTransaction={handleStockTransaction}
+                        handleUndoStock={handleUndoStock}
+                        getLastStockChange={(id) => lastStockChangeRef.current[id]}
                     /> 
                 ); 
-            case 'stockTransaction': 
-                return ( 
-                    <StockOperationScreen 
-                        products={state.products} 
-                        handleTransaction={handleStockTransaction} 
-                        handleCancel={() => setScreen('inventoryList')} 
-                    /> 
-                ); 
+            // stockTransaction screen removed — stock operations are available inline on Edit Product
             default: 
                 return <Text>Loading...</Text>; 
         } 
@@ -1583,7 +1733,7 @@ const App = () => {
         if (state.screen === 'inventoryList') return 'Inventory List'; 
         if (state.screen === 'add') return 'Add Product'; 
         if (state.screen === 'edit') return 'Edit Product'; 
-        if (state.screen === 'stockTransaction') return 'Stock Operations'; 
+    // stockTransaction removed — handled inside Edit Product
         return 'CIMS'; 
     }, [state.screen]);
 
@@ -1592,7 +1742,7 @@ const App = () => {
         if (state.screen === 'inventoryList') return 'list-outline'; 
         if (state.screen === 'add') return 'add-circle-outline'; 
         if (state.screen === 'edit') return 'create-outline'; 
-        if (state.screen === 'stockTransaction') return 'swap-horizontal-outline'; 
+    // stockTransaction removed
         return 'home-outline'; 
     }, [state.screen]);
 
@@ -1708,21 +1858,7 @@ const App = () => {
                                     </Text> 
                                 </TouchableOpacity>
 
-                                {/* STOCK OPERATIONS - New Menu Item */}
-                                <TouchableOpacity 
-                                    style={[styles.menuItem, state.screen === 'stockTransaction' && styles.menuItemActive]} 
-                                    onPress={() => setScreen('stockTransaction')} 
-                                > 
-                                    <Ionicons name="swap-horizontal-outline" size={24} color={state.screen === 'stockTransaction' ? 
-                                        PRIMARY_BLUE : GRAY_500} /> 
-                                    <Text style={[ 
-                                        styles.menuItemText, 
-                                        state.screen === 'stockTransaction' && styles.menuItemTextActive 
-                                    ]} 
-                                    > 
-                                        Stock Operations 
-                                    </Text> 
-                                </TouchableOpacity>
+                                {/* Stock operations removed from menu — available inside Edit Product screen */}
 
                                 {/* SYNC DATA - Now functional */}
                                 <TouchableOpacity 
