@@ -1,0 +1,5 @@
+# Placeholder for database exports
+# Database snapshots (MySystemDB.db, MySystemDB.json) are committed here
+# See ../scripts/README.md for how to pull from device and commit
+
+This folder contains periodic snapshots of the application database for version control and backup purposes.
