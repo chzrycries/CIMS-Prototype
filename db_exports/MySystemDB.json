@@ -1,0 +1,57 @@
+[
+  {
+    "id": 1,
+    "name": "Premium Widget Pro",
+    "price": 99.99,
+    "quantity": 45,
+    "sku": "WID-PREM-001",
+    "last_transaction_note": "Initial stock receipt",
+    "updated_at": "2025-11-16T10:00:00Z",
+    "is_synced": 1,
+    "is_deleted": 0
+  },
+  {
+    "id": 2,
+    "name": "Standard Widget",
+    "price": 49.99,
+    "quantity": 120,
+    "sku": "WID-STD-002",
+    "last_transaction_note": "Restocking",
+    "updated_at": "2025-11-16T10:15:00Z",
+    "is_synced": 1,
+    "is_deleted": 0
+  },
+  {
+    "id": 3,
+    "name": "Budget Widget Lite",
+    "price": 24.99,
+    "quantity": 250,
+    "sku": "WID-LITE-003",
+    "last_transaction_note": "Bulk purchase discount",
+    "updated_at": "2025-11-16T10:30:00Z",
+    "is_synced": 1,
+    "is_deleted": 0
+  },
+  {
+    "id": 4,
+    "name": "Widget Accessory Pack",
+    "price": 15.99,
+    "quantity": 78,
+    "sku": "ACC-WIDGET-004",
+    "last_transaction_note": "Inventory count adjustment",
+    "updated_at": "2025-11-16T11:00:00Z",
+    "is_synced": 1,
+    "is_deleted": 0
+  },
+  {
+    "id": 5,
+    "name": "Widget Replacement Part",
+    "price": 8.50,
+    "quantity": 156,
+    "sku": "PART-WIDGET-005",
+    "last_transaction_note": "Sales transaction",
+    "updated_at": "2025-11-16T11:45:00Z",
+    "is_synced": 1,
+    "is_deleted": 0
+  }
+]
