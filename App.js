@@ -1,21 +1,22 @@
 import { StatusBar } from 'expo-status-bar';
 import React, { useState, useMemo, useRef, useCallback, useEffect } from 'react';
 import {
-  StatusBar as RNStatusBar,
-  Platform,
-  StyleSheet,
-  Text,
-  View,
-  SafeAreaView,
-  TouchableOpacity,
-  TextInput,
-  ScrollView,
-  Alert,
-  Dimensions,
-  Animated,
-  KeyboardAvoidingView,
-  Keyboard,
-  TouchableWithoutFeedback,
+    StatusBar as RNStatusBar,
+    Platform,
+    StyleSheet,
+    Text,
+    View,
+    SafeAreaView,
+    TouchableOpacity,
+    TextInput,
+    ScrollView,
+    Alert,
+    Dimensions,
+    Animated,
+    KeyboardAvoidingView,
+    Keyboard,
+    TouchableWithoutFeedback,
+    Modal,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -260,7 +261,7 @@ async function syncData(db, onSyncComplete) {
 
 // --- Custom Screen Components (from DRAFT 1) ---
 
-const LoginScreen = ({ handleLogin }) => {
+const LoginScreen = ({ handleLogin, openForgot }) => {
     // ... (LoginScreen content remains the same)
     const [username, setUsername] = useState('admin');
     const [password, setPassword] = useState('password123');
@@ -320,10 +321,7 @@ const LoginScreen = ({ handleLogin }) => {
                     <Text style={styles.loginButtonText}>Sign In</Text>
                 </TouchableOpacity>
 
-                <TouchableOpacity onPress={() => Alert.alert('Offline Reset', 'Passwordreset functionality requires external network access.')}>
-
-
-           
+                <TouchableOpacity onPress={() => openForgot && openForgot(username)}>
                     <Text style={styles.forgotPassword}>Forgot Password?</Text>
                 </TouchableOpacity>
             </View>
@@ -336,7 +334,7 @@ const ProductCard = ({ product, onEdit, onDelete }) => {
     // Uses the calculated 'quantity' and derived 'syncStatus' from loadProductsFromDb
     const isLowStock = product.quantity <= 5;
     const syncStatusStyle = product.syncStatus === 'SYNCED' ? styles.statusSynced : styles.statusPending;
-    
+
     return (
         <TouchableOpacity
             style={[styles.productCard, isLowStock && styles.productCardLowStockBorder]}
@@ -492,15 +490,7 @@ const InventorySummaryScreen = ({ products, setScreen, handleSync, isSyncing }) 
                         <Text style={styles.summaryActionButtonText}>Add New Product</Text>
                     </TouchableOpacity>
 
-                    {/* NEW QUICK ACTION BUTTON */}
-                    {/* Removed separate Stock Operations screen - use Edit Product screen for inline stock management */}
-                    <TouchableOpacity
-                        style={[styles.summaryActionButton, { backgroundColor: WARNING_ORANGE }]}
-                        onPress={() => setScreen('inventoryList')}
-                    >
-                        <Ionicons name="swap-horizontal-outline" size={22} color="#FFF" style={{ marginRight: 8 }} />
-                        <Text style={styles.summaryActionButtonText}>Open Inventory List</Text>
-                    </TouchableOpacity>
+                    {/* Quick actions: stock adjustments are available inside Edit Product screen now */}
                 </View>
 
             </View>
@@ -750,8 +740,8 @@ const InventoryListScreen = ({ products, setScreen, onEdit, onDelete }) => {
 };
 
 
-const AddEditForm = ({ product, handleSave, handleCancel, handleDelete, handleStockTransaction, handleUndoStock, getLastStockChange }) => {
-    // ... (AddEditForm content remains the same)
+const AddEditForm = ({ product, handleSave, handleCancel, handleDelete, handleStockTransaction, handleUndoStock, getLastStockChange, handleUndoEdit, getLastEdit, onOpenReceipt }) => {
+    // ... (AddEditForm content) - extended with inline stock ops and undo edit
     const isEdit = !!product;
     const [name, setName] = useState(product ? product.name : '');
     const [sku, setSku] = useState(product ? product.sku : '');
@@ -819,9 +809,10 @@ const AddEditForm = ({ product, handleSave, handleCancel, handleDelete, handleSt
         );
     }, [product, handleDelete]);
     
-    // Inline Stock Operations component (defined inside AddEditForm so it has access to styles)
-    const StockOpsInline = ({ product, onExecute, onUndo, getLastChange }) => {
-        const [type, setType] = useState('RECEIPT');
+    // --- Inline Stock Operations component (scoped inside AddEditForm) ---
+    const StockOpsInline = ({ product, onExecute, onUndo, getLastChange, onOpenReceipt }) => {
+        // Default to SALE for inline operations; Receipt is handled via Receipt Overview
+        const [type, setType] = useState('SALE');
         const [qty, setQty] = useState('');
         const [notes, setNotes] = useState('');
 
@@ -831,16 +822,15 @@ const AddEditForm = ({ product, handleSave, handleCancel, handleDelete, handleSt
             }
         }, [type, product]);
 
+        // Remove Receipt and Loss/Damage from inline types per request; Receipt becomes an overview flow
         const titleMap = {
-            RECEIPT: 'Receipt',
             SALE: 'Sale',
-            ADJUSTMENT_LOSS: 'Loss/Damage',
             ADJUSTMENT_MANUAL: 'Manual Adj',
             ADJUSTMENT_COUNT: 'Stock Count',
         };
 
         const quantityLabel = type === 'ADJUSTMENT_COUNT'
-            ? 'New Total Quantity' : (type === 'ADJUSTMENT_MANUAL' ? 'Adjustment (+/-)' : (type === 'SALE' || type === 'ADJUSTMENT_LOSS' ? 'Quantity to Remove' : 'Quantity to Add'));
+            ? 'New Total Quantity' : (type === 'ADJUSTMENT_MANUAL' ? 'Adjustment (+/-)' : 'Quantity to Remove');
 
         const handleExecute = () => {
             const n = parseInt(qty, 10);
@@ -859,7 +849,7 @@ const AddEditForm = ({ product, handleSave, handleCancel, handleDelete, handleSt
                     Alert.alert('Invalid Quantity', 'Enter a positive whole number.');
                     return;
                 }
-                if (!isCount && (type === 'SALE' || type === 'ADJUSTMENT_LOSS') && product.quantity < n) {
+                if (!isCount && type === 'SALE' && product.quantity < n) {
                     Alert.alert('Insufficient Stock', `Only ${product.quantity} units available.`);
                     return;
                 }
@@ -874,7 +864,14 @@ const AddEditForm = ({ product, handleSave, handleCancel, handleDelete, handleSt
 
         return (
             <View>
-                <Text style={styles.label}>Transaction Type</Text>
+                {/* Receipt is handled via Receipt Overview modal */}
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={styles.label}>Transaction Type</Text>
+                    <TouchableOpacity style={[styles.summaryActionButton, { backgroundColor: SECONDARY_BLUE, paddingHorizontal: 10 }]} onPress={() => onOpenReceipt && onOpenReceipt(product.id)}>
+                        <Ionicons name="document-text-outline" size={16} color="#FFF" style={{ marginRight: 6 }} />
+                        <Text style={[styles.summaryActionButtonText, { fontSize: 13, color: '#FFF' }]}>Receipt Overview</Text>
+                    </TouchableOpacity>
+                </View>
                 <View style={styles.transactionTypeContainer}>
                     {Object.keys(titleMap).map(k => (
                         <TouchableOpacity key={k} style={[styles.chipTransaction, type === k && styles.chipTransactionActive]} onPress={() => setType(k)}>
@@ -913,7 +910,7 @@ const AddEditForm = ({ product, handleSave, handleCancel, handleDelete, handleSt
             </View>
         );
     };
-    
+
     return (
         <KeyboardAvoidingView
             style={styles.fullScreen}
@@ -993,10 +990,29 @@ Use 0 for out of stock.</Text>
                     </TouchableOpacity>
                 )}
 
-                {/* Stock Operations Inline (only in Edit mode) */}
-                {isEdit && (
+                {/* Undo Last Edit (visible only when there is an edit to undo) */}
+                {isEdit && getLastEdit && (() => {
+                    const lastEdit = getLastEdit(product.id);
+                    if (!lastEdit) return null;
+                    return (
+                        <View style={{ marginTop: 12, padding: 12, borderRadius: 10, backgroundColor: WARNING_LIGHT, borderWidth: 1, borderColor: WARNING_ORANGE }}>
+                            <Text style={[styles.helperText, { color: WARNING_ORANGE }]}>Last edit: {lastEdit.note || 'Manual Edit'}</Text>
+                            <TouchableOpacity style={[styles.cancelButton, { marginTop: 8 }]} onPress={() => {
+                                Alert.alert('Confirm Undo Edit', 'Revert the last edit made to this product?', [
+                                    { text: 'Cancel', style: 'cancel' },
+                                    { text: 'Undo Edit', style: 'default', onPress: () => handleUndoEdit && handleUndoEdit(product.id) }
+                                ]);
+                            }}>
+                                <Text style={styles.cancelButtonText}>Undo Last Edit</Text>
+                            </TouchableOpacity>
+                        </View>
+                    );
+                })()}
+
+                {/* Inline Stock Operations (UC06 - UC012) */}
+                {isEdit && handleStockTransaction && (
                     <View style={{ marginTop: 16, padding: 12, borderRadius: 12, backgroundColor: GRAY_50, borderWidth: 1, borderColor: GRAY_200 }}>
-                        <Text style={[styles.formSubtitle, { marginBottom: 8 }]}>Stock Operations</Text>
+                        {/* Inline stock actions (Receipt moved to Receipt Overview) */}
                         <StockOpsInline
                             product={product}
                             onExecute={(type, qty, isCount, notes) => {
@@ -1004,6 +1020,7 @@ Use 0 for out of stock.</Text>
                             }}
                             onUndo={() => handleUndoStock && handleUndoStock(product.id)}
                             getLastChange={() => getLastStockChange ? getLastStockChange(product.id) : null}
+                            onOpenReceipt={onOpenReceipt}
                         />
                     </View>
                 )}
@@ -1011,17 +1028,23 @@ Use 0 for out of stock.</Text>
 
             <View style={styles.formActions}>
 
-              
+                {isEdit && getLastEdit && getLastEdit(product.id) ? (
+                    <TouchableOpacity style={[styles.cancelButton, { marginRight: 8 }]} onPress={() => {
+                        Alert.alert('Confirm Undo Changes', 'Revert the last changes to this product?', [
+                            { text: 'Cancel', style: 'cancel' },
+                            { text: 'Undo Changes', onPress: () => handleUndoEdit && handleUndoEdit(product.id) }
+                        ]);
+                    }}>
+                        <Text style={styles.cancelButtonText}>Undo Changes</Text>
+                    </TouchableOpacity>
+                ) : null}
+
                 <TouchableOpacity style={styles.cancelButton} onPress={handleCancel}>
                     <Text style={styles.cancelButtonText}>Cancel</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={styles.saveButton} onPress={handleFormSave}>
-                    <Ionicons name="save-outline" size={20} color="#FFF" style={{ marginRight: 5
-}} />
-
-               
-                    <Text style={styles.saveButtonText}>{isEdit ?
-'Update Product' : 'Add Product'}</Text>
+                    <Ionicons name="save-outline" size={20} color="#FFF" style={{ marginRight: 5 }} />
+                    <Text style={styles.saveButtonText}>{isEdit ? 'Update Product' : 'Add Product'}</Text>
                 </TouchableOpacity>
             </View>
         </KeyboardAvoidingView>
@@ -1088,183 +1111,7 @@ const ProductSelector = ({ products, onProductSelect, selectedProduct }) => {
     );
 };
 
-// [New Screen: Stock Operation Screen]
-const StockOperationScreen = ({ products, handleTransaction, handleCancel }) => {
-    // ... (StockOperationScreen content remains the same)
-    const [selectedProduct, setSelectedProduct] = useState(null);
-    const [quantity, setQuantity] = useState('');
-    const [type, setType] = useState('RECEIPT');
-    // RECEIPT, SALE, ADJUSTMENT_LOSS, ADJUSTMENT_MANUAL, ADJUSTMENT_COUNT
-    const [notes, setNotes] = useState('');
-    
-    const handleProductSelect = useCallback((product) => {
-        setSelectedProduct(product);
-        if (type === 'ADJUSTMENT_COUNT') {
-             setQuantity(product.quantity.toString());
-        }
-    }, [type]);
-    
-    const handleSave = useCallback(() => {
-        if (!selectedProduct) {
-            Alert.alert("Missing Product", "Please select a product to perform the transaction.");
-            return;
-        }
-
-        const quantityNum = parseInt(quantity, 10);
-        const isCount = type === 'ADJUSTMENT_COUNT';
-
-        // --- NEW VALIDATION LOGIC FOR SIGNED/UNSIGNED QUANTITY ---
-
-   
-        // 1. Validation for ADJUSTMENT_MANUAL (allows signed input)
-        if (type === 'ADJUSTMENT_MANUAL') {
-            // Check for invalid input like '', '-' or non-integer
-            if (isNaN(quantityNum) || quantity.trim() === '' || quantity.trim() === '-') {
-                Alert.alert("Invalid Quantity", "Please enter a valid whole number (positive for increase, negative for decrease) for manual adjustment.");
- 
-                return;
-            }
-            // Check for negative stock on decrease
-            if (quantityNum < 0 && selectedProduct.quantity < Math.abs(quantityNum)) {
-                 Alert.alert("Insufficient Stock", `Cannot complete transaction.
-                    Only ${selectedProduct.quantity} units of ${selectedProduct.name} are currently in stock.`);
-                 return;
-            }
-        }
-        // 2. Validation for other types (absolute/positive input)
-        else if (isNaN(quantityNum) || quantityNum <= 0) {
-            Alert.alert("Invalid Quantity", "Please enter a positive whole number for the quantity.");
-            return;
-        }
-
-        // 3. Existing check for stock reduction (Sale/Loss) using positive input
-        if (!isCount && (type === 'SALE' || type === 'ADJUSTMENT_LOSS') && selectedProduct.quantity < quantityNum) {
-            Alert.alert("Insufficient Stock", `Cannot complete transaction. Only ${selectedProduct.quantity} units of ${selectedProduct.name} are currently in stock.`);
-            return;
-        }
-
-        // Pass the parsed quantity (signed for MANUAL, absolute for others)
-        handleTransaction(selectedProduct.id, type, quantityNum, isCount, notes);
-    }, [selectedProduct, quantity, type, notes, handleTransaction]);
-
-    const titleMap = {
-        RECEIPT: 'Record Stock Receipt',
-        SALE: 'Record Sale',
-        ADJUSTMENT_LOSS: 'Record Loss/Damage',
-        ADJUSTMENT_MANUAL: 'Adjust Stock Manually',
-        ADJUSTMENT_COUNT: 'Conduct Stock Count',
-    };
-    
-    // Determine input label based on type
-    const quantityLabel = type === 'ADJUSTMENT_COUNT'
-        ?
-        "Physical Stock Count (New Quantity)"
-        : type === 'ADJUSTMENT_MANUAL'
-        ?
-        "Adjustment Quantity (+ for add, - for remove)"
-        : `Quantity to ${type === 'SALE' ||
-        type === 'ADJUSTMENT_LOSS' ? 'Remove' : 'Add'}`;
-
-    return (
-        <KeyboardAvoidingView
-            style={styles.fullScreen}
-            behavior="height"
-        >
-            <ScrollView contentContainerStyle={styles.formContentContainer} keyboardShouldPersistTaps="handled">
-                <Text style={styles.formTitle}>{titleMap[type] || 'Stock Transaction'}</Text>
-                <Text style={styles.formSubtitle}>Execute 
-                    a stock movement for an item.
-                </Text>
-
-                {/* Product Selection */}
-                <ProductSelector
-                    products={products}
-                    onProductSelect={handleProductSelect}
-           
-                    selectedProduct={selectedProduct}
-                />
-
-                {/* Transaction Type Selection */}
-                <Text style={styles.label}>Transaction Type</Text>
-                <View style={styles.transactionTypeContainer}>
-                    
-                    {Object.keys(titleMap).map((key) => (
-                        <TouchableOpacity
-                            key={key}
-                            style={[styles.chipTransaction, type === key && styles.chipTransactionActive]}
-             
-                            onPress={() => {
-                                setType(key);
-                                setQuantity(''); // Clear quantity on type change for safety
-                                
-                                // For Stock Count, pre-fill with current quantity
-                                if (key === 'ADJUSTMENT_COUNT' && selectedProduct) {
-                                    setQuantity(selectedProduct.quantity.toString());
-                                }
-                            }}
-                        >
-                            <Text style={[styles.chipTransactionText, type === key && styles.chipTransactionTextActive]}>{titleMap[key].replace(/\s\(UC-\d+\)/, '')}</Text>
-             
-                        </TouchableOpacity>
-                    ))}
-                </View>
-
-                {/* Quantity Input */}
-                <Text style={styles.label}>{quantityLabel}</Text>
-                <TextInput
- 
-                    style={styles.inputForm}
-                    placeholder={type === 'ADJUSTMENT_COUNT' ?
-                    "New Total Count" : "Quantity"}
-                    value={quantity}
-                    // --- Allow signed input for Manual Adjustment ---
-                    onChangeText={(text) => {
-                        
-                        if (type === 'ADJUSTMENT_MANUAL') {
-                            // Allows an optional initial minus sign, followed by only digits.
-                            const cleanedText = text.replace(/[^0-9-]/g, '');
-                            // Ensure '-' is only at the beginning
-                            const signedText = cleanedText.startsWith('-') ?
-                            '-' + cleanedText.replace(/-/g, '') : cleanedText.replace(/-/g, '');
-                            setQuantity(signedText);
-                        } else {
-                            // Allow only positive integers for others
-                            setQuantity(text.replace(/[^0-9]/g, ''));
-                        }
-                    }}
-                    keyboardType={type === 'ADJUSTMENT_MANUAL' ?
-                    'numbers-and-punctuation' : 'numeric'}
-                />
-                <Text style={styles.helperText}>Whole number only.
-Use 0 for out of stock.</Text>
-
-                {/* Notes Input */}
-                <Text style={styles.label}>Notes / Reason (Optional)</Text>
-                <TextInput
-                    style={[styles.inputForm, { height: 80, textAlignVertical: 'top' }]}
-              
-                    placeholder="E.g., Delivered via DHL, Damaged during transit, End of day count."
-                    value={notes}
-                    onChangeText={setNotes}
-                    multiline={true}
-                />
-
-            </ScrollView>
-
-            <View style={styles.formActions}>
-                <TouchableOpacity style={styles.cancelButton} onPress={handleCancel}>
- 
-                    <Text style={styles.cancelButtonText}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.saveButton} onPress={handleSave}>
-                    <Ionicons name="swap-horizontal-outline" size={20} color="#FFF" style={{ marginRight: 5 }} />
-                  
-                    <Text style={styles.saveButtonText}>Execute Transaction</Text>
-                </TouchableOpacity>
-            </View>
-        </KeyboardAvoidingView>
-    );
-};
+// StockOperationScreen removed — stock operations are handled inline inside Edit Product (AddEditForm)
 
 
 // --- Main App Component (Updated for DB and Sync) ---
@@ -1274,16 +1121,25 @@ const App = () => {
     const dbRef = useRef(null); 
     // Track the last stock change per product for undo operations (in-memory)
     const lastStockChangeRef = useRef({});
+    // Track the last edit per product so users can undo an Edit Product action (in-memory)
+    const lastEditRef = useRef({});
 
     const [state, setState] = useState({
         isLoggedIn: false,
         isDbReady: false, // NEW: Check for DB initialization
         isSyncing: false, // NEW: Prevent multiple syncs
-        screen: 'login', // 'login', 'inventorySummary', 'inventoryList', 'add', 'edit', 'stockTransaction'
+    screen: 'login', // 'login', 'inventorySummary', 'inventoryList', 'add', 'edit'
         products: [],
         currentUser: null,
         selectedProduct: null,
     });
+
+    // Receipt modal state (for UC07 - Receive Stock overview)
+    const [receiptModal, setReceiptModal] = useState({ visible: false, product: null, transactions: [] });
+    const [receiptQty, setReceiptQty] = useState('');
+    const [receiptNotes, setReceiptNotes] = useState('');
+    // Forgot password modal state
+    const [forgotModal, setForgotModal] = useState({ visible: false, username: '', question: '', inputAnswer: '', newPassword: '' });
   
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const slideAnim = useRef(new Animated.Value(0)).current;
@@ -1341,6 +1197,84 @@ const App = () => {
         }
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [state.isDbReady, loadData]); 
+
+    // Open a receipt overview modal for a product: fetch recent transactions and show current stock
+    const openReceiptOverview = useCallback(async (productId) => {
+        const db = dbRef.current;
+        if (!db) return;
+        try {
+            const product = state.products.find(p => p.id === productId);
+            // Fetch recent transactions for this product (last 10)
+            let txs = [];
+            try {
+                txs = await db.getAllAsync(`SELECT * FROM stock_transactions WHERE product_id = ? ORDER BY timestamp DESC LIMIT 10;`, [productId]);
+            } catch (e) {
+                console.warn('Unable to read stock_transactions (may not exist yet):', e?.message || e);
+                txs = [];
+            }
+
+            setReceiptModal({ visible: true, product, transactions: txs });
+        } catch (e) {
+            console.error('Failed to open receipt overview:', e);
+        }
+    }, [state.products]);
+
+    const closeReceiptOverview = useCallback(() => {
+        setReceiptModal({ visible: false, product: null, transactions: [] });
+    }, []);
+
+    const openForgotModal = useCallback(async (usernamePrefill = '') => {
+        const db = dbRef.current;
+        let question = '';
+        try {
+            if (db && usernamePrefill) {
+                const row = await db.getFirstAsync(`SELECT security_question FROM users WHERE username = ?;`, [usernamePrefill]);
+                question = row?.security_question || '';
+            }
+        } catch (e) {
+            console.warn('Error fetching security question:', e?.message || e);
+        }
+        setForgotModal({ visible: true, username: usernamePrefill, question, inputAnswer: '', newPassword: '' });
+    }, []);
+
+    const closeForgotModal = useCallback(() => setForgotModal({ visible: false, username: '', question: '', inputAnswer: '', newPassword: '' }), []);
+
+    const handleForgotReset = useCallback(async () => {
+        const db = dbRef.current;
+        const { username, inputAnswer, newPassword } = forgotModal;
+        if (!username) { Alert.alert('Missing Username', 'Enter your username.'); return; }
+        if (!newPassword || newPassword.length < 4) { Alert.alert('Weak Password', 'Enter a new password (min 4 chars).'); return; }
+        try {
+            if (db) {
+                const row = await db.getFirstAsync(`SELECT security_answer FROM users WHERE username = ?;`, [username]);
+                if (!row) { Alert.alert('User Not Found', 'No such user exists.'); return; }
+                const stored = (row.security_answer || '').toString().trim().toLowerCase();
+                const provided = (inputAnswer || '').toString().trim().toLowerCase();
+                if (stored && provided && stored === provided) {
+                    await db.runAsync(`UPDATE users SET password = ? WHERE username = ?;`, [newPassword, username]);
+                    Alert.alert('Password Reset', 'Your password has been updated locally.');
+                    closeForgotModal();
+                    return;
+                } else {
+                    Alert.alert('Incorrect Answer', 'The security answer does not match.');
+                    return;
+                }
+            } else {
+                Alert.alert('Offline Error', 'Database not initialized.');
+            }
+        } catch (e) {
+            console.error('Forgot password failed:', e);
+            Alert.alert('Error', 'Failed to reset password.');
+        }
+    }, [forgotModal, closeForgotModal]);
+
+    // Handler to record a receive (from receipt modal)
+    const handleReceiveFromOverview = useCallback(async (productId, qty, notes) => {
+        // Delegate to existing stock transaction handler (type RECEIPT)
+        await handleStockTransaction(productId, 'RECEIPT', qty, false, notes || 'Received via Receipt Overview');
+        // Refresh modal transactions
+        closeReceiptOverview();
+    }, [handleStockTransaction, closeReceiptOverview]);
 
     // Debug helper: export DB file to documentDirectory and show path
     const handleExportDb = async () => {
@@ -1430,22 +1364,36 @@ const App = () => {
     }, [state.isDbReady, state.isSyncing, loadData]);
     
     // --- Auth Logic (from DRAFT 1) ---
-    const handleLogin = (username, password) => { 
-        const user = MOCK_USERS.find(u => u.username === username && u.password === password); 
-        if (user) { 
-            setState(prev => ({ 
-                ...prev, 
-                isLoggedIn: true, 
-                currentUser: user, 
-                screen: 'inventorySummary' // Changed from 'dashboard' 
-            })); 
-            // Trigger initial sync right after login and DB is ready
-            if (state.isDbReady) {
-                handleSync();
+    const handleLogin = async (username, password) => {
+        const db = dbRef.current;
+        try {
+            if (db) {
+                const row = await db.getFirstAsync(`SELECT username, password, role FROM users WHERE username = ?;`, [username]);
+                if (row) {
+                    if (row.password === password) {
+                        const user = { username: row.username, role: row.role };
+                        setState(prev => ({ ...prev, isLoggedIn: true, currentUser: user, screen: 'inventorySummary' }));
+                        if (state.isDbReady) handleSync();
+                        return;
+                    } else {
+                        Alert.alert('Login Failed', 'Invalid Credentials.');
+                        return;
+                    }
+                }
             }
-        } else { 
-            Alert.alert("Login Failed", "Invalid Credentials. (Try admin/password123 or staff/staffpass)"); 
-        } 
+
+            // Fallback to mock users if DB not available or user not found
+            const user = MOCK_USERS.find(u => u.username === username && u.password === password);
+            if (user) {
+                setState(prev => ({ ...prev, isLoggedIn: true, currentUser: user, screen: 'inventorySummary' }));
+                if (state.isDbReady) handleSync();
+            } else {
+                Alert.alert('Login Failed', 'Invalid Credentials. (Try admin/password123 or staff/staffpass)');
+            }
+        } catch (e) {
+            console.error('Login error:', e);
+            Alert.alert('Login Error', 'An error occurred during login.');
+        }
     };
 
     const handleLogout = () => { 
@@ -1516,6 +1464,21 @@ const App = () => {
             const timestamp = new Date().toISOString();
             const note = `Manual Edit (${new Date().toLocaleTimeString()})`;
 
+            // Record previous data to allow undo of the edit (in-memory)
+            try {
+                const prevProduct = state.products.find(p => p.id === editedData.id);
+                if (prevProduct) {
+                    lastEditRef.current[editedData.id] = {
+                        prevData: { name: prevProduct.name, price: prevProduct.price, quantity: prevProduct.quantity },
+                        newData: { name: editedData.name, price: editedData.price, quantity: editedData.quantity },
+                        note,
+                        timestamp
+                    };
+                }
+            } catch (e) {
+                console.warn('Failed to record last edit for undo:', e);
+            }
+
             await db.runAsync(
                 `UPDATE products 
                  SET name = ?, price = ?, quantity = ?, last_transaction_note = ?, updated_at = ?, is_synced = 0 
@@ -1578,9 +1541,9 @@ const App = () => {
             // --- Stock change logic (from DRAFT 1) --- 
             if (type === 'ADJUSTMENT_MANUAL') { 
                 quantityChange = quantityNum; 
-            } else if (type === 'SALE' || type === 'ADJUSTMENT_LOSS') { 
+            } else if (type === 'SALE') { 
                 quantityChange = -quantityNum; 
-            } else { // RECEIPT
+            } else { // RECEIPT or other
                 quantityChange = quantityNum; 
             } 
             
@@ -1594,7 +1557,6 @@ const App = () => {
             const typeMap = { 
                 RECEIPT: 'Receipt', 
                 SALE: 'Sale', 
-                ADJUSTMENT_LOSS: 'Loss/Damage', 
                 ADJUSTMENT_MANUAL: 'Manual Adj', 
                 ADJUSTMENT_COUNT: 'Stock Count', 
             }; 
@@ -1617,7 +1579,7 @@ const App = () => {
                 [newQuantity, newLog, timestamp, productId]
             );
 
-            // Record last change for undo capability
+            // Record last stock change for undo capability (in-memory)
             try {
                 lastStockChangeRef.current[productId] = {
                     prevQuantity: product.quantity,
@@ -1628,6 +1590,18 @@ const App = () => {
                 };
             } catch (e) {
                 console.warn('Failed to record last stock change for undo:', e);
+            }
+
+            // Persist transaction to stock_transactions table for audit/undo
+            try {
+                const txId = uuid.v4();
+                await db.runAsync(
+                    `INSERT INTO stock_transactions (id, product_id, type, quantity_change, prev_quantity, new_quantity, note, timestamp, undone)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0);`,
+                    [txId, productId, type, quantityChange, product.quantity, newQuantity, newLog, timestamp]
+                );
+            } catch (e) {
+                console.warn('Failed to persist stock transaction:', e);
             }
 
             // Reload UI data
@@ -1660,6 +1634,17 @@ const App = () => {
                 [last.prevQuantity, undoNote, timestamp, productId]
             );
 
+            // Mark the corresponding transaction as undone in the persistent audit table (if exists)
+            try {
+                await db.runAsync(
+                    `UPDATE stock_transactions SET undone = 1 WHERE product_id = ? AND timestamp = ? AND undone = 0;`,
+                    [productId, last.timestamp]
+                );
+            } catch (e) {
+                // Non-fatal: table may not exist on older DBs
+                console.warn('Failed to mark stock transaction as undone (table may be missing):', e?.message || e);
+            }
+
             // Clear the last change record for this product
             delete lastStockChangeRef.current[productId];
 
@@ -1668,6 +1653,37 @@ const App = () => {
         } catch (e) {
             console.error('Failed to undo stock change:', e);
             Alert.alert('Error', 'Failed to undo stock change.');
+        }
+    }, [loadData]);
+
+    // Undo last product edit (revert name/price/quantity to previous values)
+    const handleUndoEdit = useCallback(async (productId) => {
+        const db = dbRef.current;
+        if (!db) return;
+        const lastEdit = lastEditRef.current[productId];
+        if (!lastEdit) {
+            Alert.alert('Nothing to undo', 'No recent edit found for this product.');
+            return;
+        }
+
+        try {
+            const { prevData } = lastEdit;
+            const timestamp = new Date().toISOString();
+            const undoNote = `Undo Edit: Restored previous values. Original note: ${lastEdit.note}`;
+
+            await db.runAsync(
+                `UPDATE products SET name = ?, price = ?, quantity = ?, last_transaction_note = ?, updated_at = ?, is_synced = 0 WHERE id = ?;`,
+                [prevData.name, prevData.price, prevData.quantity, undoNote, timestamp, productId]
+            );
+
+            // Clear the record for this product
+            delete lastEditRef.current[productId];
+
+            await loadData();
+            Alert.alert('Undo Successful', `Reverted last edit for product ID ${productId}.`);
+        } catch (e) {
+            console.error('Failed to undo product edit:', e);
+            Alert.alert('Error', 'Failed to undo product edit.');
         }
     }, [loadData]);
 
@@ -1685,7 +1701,7 @@ const App = () => {
         }
 
         if (!state.isLoggedIn) { 
-            return <LoginScreen handleLogin={handleLogin} />; 
+            return <LoginScreen handleLogin={handleLogin} openForgot={openForgotModal} />; 
         } 
         
         switch (state.screen) { 
@@ -1716,13 +1732,16 @@ const App = () => {
                         handleSave={handleEditProduct} 
                         handleCancel={() => setScreen('inventoryList')} 
                         handleDelete={handleDeleteProduct} 
-                        product={state.selectedProduct}
+                        product={state.selectedProduct} 
                         handleStockTransaction={handleStockTransaction}
                         handleUndoStock={handleUndoStock}
                         getLastStockChange={(id) => lastStockChangeRef.current[id]}
+                        handleUndoEdit={handleUndoEdit}
+                        getLastEdit={(id) => lastEditRef.current[id]}
+                        onOpenReceipt={openReceiptOverview}
                     /> 
                 ); 
-            // stockTransaction screen removed — stock operations are available inline on Edit Product
+            
             default: 
                 return <Text>Loading...</Text>; 
         } 
@@ -1732,8 +1751,7 @@ const App = () => {
         if (state.screen === 'inventorySummary') return 'Inventory Summary'; 
         if (state.screen === 'inventoryList') return 'Inventory List'; 
         if (state.screen === 'add') return 'Add Product'; 
-        if (state.screen === 'edit') return 'Edit Product'; 
-    // stockTransaction removed — handled inside Edit Product
+        if (state.screen === 'edit') return 'Edit Product';
         return 'CIMS'; 
     }, [state.screen]);
 
@@ -1742,7 +1760,6 @@ const App = () => {
         if (state.screen === 'inventoryList') return 'list-outline'; 
         if (state.screen === 'add') return 'add-circle-outline'; 
         if (state.screen === 'edit') return 'create-outline'; 
-    // stockTransaction removed
         return 'home-outline'; 
     }, [state.screen]);
 
@@ -1788,6 +1805,72 @@ const App = () => {
             <View style={styles.contentContainer}>
                 {renderScreen()}
             </View>
+            {/* Receipt Overview Modal (used for UC07 Receive Stock) */}
+            <Modal visible={receiptModal.visible} transparent animationType="slide" onRequestClose={closeReceiptOverview}>
+                <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', padding: 20 }}>
+                    <View style={{ backgroundColor: PURE_WHITE, borderRadius: 12, padding: 16, maxHeight: '85%' }}>
+                        <Text style={[styles.formTitle, { marginBottom: 6 }]}>{receiptModal.product ? receiptModal.product.name : 'Receipt Overview'}</Text>
+                        <Text style={styles.formSubtitle}>{receiptModal.product ? `SKU: ${receiptModal.product.sku} • Current Qty: ${receiptModal.product.quantity}` : ''}</Text>
+
+                        <Text style={[styles.label, { marginTop: 12 }]}>Recent Changes</Text>
+                        <ScrollView style={{ maxHeight: 180, marginBottom: 8 }}>
+                            {receiptModal.transactions && receiptModal.transactions.length > 0 ? (
+                                receiptModal.transactions.map(t => (
+                                    <View key={t.id} style={{ paddingVertical: 8, borderBottomWidth: 1, borderColor: GRAY_200 }}>
+                                        <Text style={styles.helperText}>{t.timestamp} — {t.type} — {t.quantity_change >= 0 ? '+'+t.quantity_change : t.quantity_change} pcs</Text>
+                                        <Text style={styles.productSku}>{t.note}</Text>
+                                    </View>
+                                ))
+                            ) : (
+                                <Text style={styles.helperText}>No recent transactions found.</Text>
+                            )}
+                        </ScrollView>
+
+                        <Text style={styles.label}>Receive Quantity</Text>
+                        <TextInput style={styles.inputForm} value={receiptQty} onChangeText={(t) => setReceiptQty(t.replace(/[^0-9]/g, ''))} keyboardType='numeric' placeholder='Quantity to Receive' />
+                        <Text style={styles.label}>Notes (optional)</Text>
+                        <TextInput style={[styles.inputForm, { height: 70, textAlignVertical: 'top' }]} value={receiptNotes} onChangeText={setReceiptNotes} multiline />
+
+                        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginTop: 12 }}>
+                            <TouchableOpacity style={[styles.cancelButton, { marginRight: 8 }]} onPress={closeReceiptOverview}><Text style={styles.cancelButtonText}>Close</Text></TouchableOpacity>
+                            <TouchableOpacity style={styles.saveButton} onPress={() => {
+                                const q = parseInt(receiptQty || '0', 10);
+                                if (isNaN(q) || q <= 0) { Alert.alert('Invalid Quantity', 'Enter a positive whole number.'); return; }
+                                handleReceiveFromOverview(receiptModal.product.id, q, receiptNotes);
+                                setReceiptQty(''); setReceiptNotes('');
+                            }}>
+                                <Text style={styles.saveButtonText}>Confirm Receive</Text>
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+                </View>
+            </Modal>
+            {/* Forgot Password Modal */}
+            <Modal visible={forgotModal.visible} transparent animationType="slide" onRequestClose={closeForgotModal}>
+                <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', padding: 20 }}>
+                    <View style={{ backgroundColor: PURE_WHITE, borderRadius: 12, padding: 16 }}>
+                        <Text style={[styles.formTitle, { marginBottom: 6 }]}>Forgot Password</Text>
+                        <Text style={styles.formSubtitle}>Reset your password offline using your security answer.</Text>
+
+                        <Text style={styles.label}>Username</Text>
+                        <TextInput style={styles.inputForm} value={forgotModal.username} onChangeText={(t) => setForgotModal(prev => ({ ...prev, username: t }))} autoCapitalize='none' />
+
+                        <Text style={styles.label}>Security Question</Text>
+                        <Text style={styles.helperText}>{forgotModal.question || 'No security question configured. Contact admin.'}</Text>
+
+                        <Text style={styles.label}>Answer</Text>
+                        <TextInput style={styles.inputForm} value={forgotModal.inputAnswer} onChangeText={(t) => setForgotModal(prev => ({ ...prev, inputAnswer: t }))} />
+
+                        <Text style={styles.label}>New Password</Text>
+                        <TextInput style={styles.inputForm} secureTextEntry value={forgotModal.newPassword} onChangeText={(t) => setForgotModal(prev => ({ ...prev, newPassword: t }))} />
+
+                        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginTop: 12 }}>
+                            <TouchableOpacity style={[styles.cancelButton, { marginRight: 8 }]} onPress={closeForgotModal}><Text style={styles.cancelButtonText}>Cancel</Text></TouchableOpacity>
+                            <TouchableOpacity style={styles.saveButton} onPress={handleForgotReset}><Text style={styles.saveButtonText}>Reset Password</Text></TouchableOpacity>
+                        </View>
+                    </View>
+                </View>
+            </Modal>
 
             {/* Side Menu Backdrop */}
             {state.isLoggedIn && isMenuOpen && (
@@ -1858,7 +1941,7 @@ const App = () => {
                                     </Text> 
                                 </TouchableOpacity>
 
-                                {/* Stock operations removed from menu — available inside Edit Product screen */}
+                                {/* Stock operations are available inline on the Edit Product screen (no separate menu entry) */}
 
                                 {/* SYNC DATA - Now functional */}
                                 <TouchableOpacity 

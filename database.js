@@ -6,7 +6,7 @@ import * as FileSystem from 'expo-file-system';
 
 // Constants
 const DATABASE_NAME = 'MySystemDB.db';
-const DATABASE_VERSION = 1;
+const DATABASE_VERSION = 3;
 
 let dbInstance = null;
 
@@ -51,14 +51,13 @@ export async function initializeDatabase(db) {
         let currentVersion = result?.user_version || 0;
         
         if (currentVersion < DATABASE_VERSION) {
-            
-            if (currentVersion === 0) {
-                console.log('Migrating to version 1: Creating products table.');
-                
-                // Enable Write-Ahead Logging (WAL) for better concurrency
-                await db.execAsync('PRAGMA journal_mode = "wal";');
-                
-                // Create Products Table
+            // Enable Write-Ahead Logging (WAL) for better concurrency
+            await db.execAsync('PRAGMA journal_mode = "wal";');
+
+            // Run incremental migrations depending on currentVersion
+            // Migration to v1: ensure products table
+            if (currentVersion < 1) {
+                console.log('Migrating: Creating products table (v1).');
                 await db.execAsync(`
                     CREATE TABLE IF NOT EXISTS products (
                         id TEXT PRIMARY KEY NOT NULL, 
@@ -72,14 +71,65 @@ export async function initializeDatabase(db) {
                         is_deleted INTEGER NOT NULL DEFAULT 0 
                     );
                 `);
-                
                 currentVersion = 1;
             }
-            
-            // 2. Update the database version after all migrations
-            if (currentVersion === DATABASE_VERSION) {
+
+            // Migration to v2: add stock_transactions and index
+            if (currentVersion < 2) {
+                console.log('Migrating: Creating stock_transactions table (v2).');
+                await db.execAsync(`
+                    CREATE TABLE IF NOT EXISTS stock_transactions (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        product_id TEXT NOT NULL,
+                        type TEXT NOT NULL,
+                        quantity_change INTEGER NOT NULL,
+                        prev_quantity INTEGER NOT NULL,
+                        new_quantity INTEGER NOT NULL,
+                        note TEXT,
+                        timestamp TEXT NOT NULL,
+                        undone INTEGER NOT NULL DEFAULT 0,
+                        FOREIGN KEY(product_id) REFERENCES products(id)
+                    );
+                `);
+                await db.execAsync(`CREATE INDEX IF NOT EXISTS idx_stock_tx_product_ts ON stock_transactions(product_id, timestamp);`);
+                currentVersion = 2;
+            }
+
+            // Migration to v3: add users table and seed default accounts
+            if (currentVersion < 3) {
+                console.log('Migrating: Creating users table and seeding defaults (v3).');
+                await db.execAsync(`
+                    CREATE TABLE IF NOT EXISTS users (
+                        username TEXT PRIMARY KEY NOT NULL,
+                        password TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        security_question TEXT,
+                        security_answer TEXT,
+                        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    );
+                `);
+
+                // Seed default users if table empty
+                try {
+                    const existing = await db.getFirstAsync(`SELECT COUNT(1) as cnt FROM users;`);
+                    const count = existing?.cnt ?? existing?.COUNT ?? 0;
+                    if (parseInt(count, 10) === 0) {
+                        await db.runAsync(`INSERT INTO users (username, password, role, security_question, security_answer) VALUES (?, ?, ?, ?, ?);`, ['admin', 'password123', 'Administrator', 'What is our cooperative name?', 'cooperative']);
+                        await db.runAsync(`INSERT INTO users (username, password, role, security_question, security_answer) VALUES (?, ?, ?, ?, ?);`, ['staff', 'staffpass', 'Staff', 'What is my staff code?', 'staff']);
+                    }
+                } catch (e) {
+                    console.warn('Failed to seed users table:', e?.message || e);
+                }
+
+                currentVersion = 3;
+            }
+
+            // Finally, set the user_version to the target DATABASE_VERSION
+            try {
                 await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION};`);
                 console.log(`Database migrated successfully to version ${DATABASE_VERSION}`);
+            } catch (e) {
+                console.warn('Failed to set PRAGMA user_version:', e?.message || e);
             }
         }
         return true;
