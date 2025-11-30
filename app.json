@@ -1,12 +1,11 @@
 {
   "expo": {
-    "name": "CIMS_2",
+    "name": "CIMS",
     "slug": "CIMS_2",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
@@ -17,11 +16,11 @@
     },
     "android": {
       "adaptiveIcon": {
-        "foregroundImage": "./assets/adaptive-icon.png",
+        "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#ffffff"
       },
       "edgeToEdgeEnabled": true,
-      "package": "com.anonymous.CIMS_2"
+      "package": "com.chzry.cims2"
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -29,9 +28,10 @@
     "plugins": [
       "expo-sqlite"
     ],
+    "owner": "chzry",
     "extra": {
       "eas": {
-        "projectId": "61cd7a98-88cc-4e62-933e-1b29eb475221"
+        "projectId": "ea924442-d5f0-480b-bd5e-c26851d2d71b"
       }
     }
   }

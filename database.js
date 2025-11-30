@@ -6,7 +6,7 @@ import * as FileSystem from 'expo-file-system';
 
 // Constants
 const DATABASE_NAME = 'MySystemDB.db';
-const DATABASE_VERSION = 11;
+const DATABASE_VERSION = 13;
 
 let dbInstance = null;
 
@@ -280,6 +280,40 @@ export async function initializeDatabase(db) {
                 currentVersion = 11;
             }
 
+            // Migration to v12: add product category to support categorisation and search
+            if (currentVersion < 12) {
+                console.log('Migrating: Adding category column to products (v12).');
+                try {
+                    await db.execAsync(`ALTER TABLE products ADD COLUMN category TEXT;`);
+                } catch (e) {
+                    // ignore if column exists or older SQLite throws
+                }
+                try {
+                    await db.execAsync(`CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);`);
+                } catch (e) { /* ignore */ }
+                currentVersion = 12;
+            }
+
+            // Migration to v13: add explicit loss_records bucket for damaged/loss tracking
+            if (currentVersion < 13) {
+                console.log('Migrating: Creating loss_records table (v13).');
+                await db.execAsync(`
+                    CREATE TABLE IF NOT EXISTS loss_records (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        product_id TEXT NOT NULL,
+                        quantity INTEGER NOT NULL,
+                        reason TEXT,
+                        timestamp TEXT NOT NULL,
+                        source_tx_id TEXT,
+                        created_by TEXT,
+                        undone INTEGER NOT NULL DEFAULT 0,
+                        FOREIGN KEY(product_id) REFERENCES products(id)
+                    );
+                `);
+                await db.execAsync(`CREATE INDEX IF NOT EXISTS idx_loss_records_product_ts ON loss_records(product_id, timestamp);`);
+                currentVersion = 13;
+            }
+
             // Finally, set the user_version to the target DATABASE_VERSION
             try {
                 await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION};`);
@@ -435,7 +469,14 @@ export async function exportDatabaseAsJSON(filename) {
         const rows = await db.getAllAsync('SELECT * FROM products;');
         const json = JSON.stringify(rows || [], null, 2);
         const dest = FileSystem.documentDirectory + name;
-        await FileSystem.writeAsStringAsync(dest, json, { encoding: FileSystem.EncodingType.UTF8 });
+        if (FileSystem && typeof FileSystem.writeAsStringAsync === 'function' && FileSystem.documentDirectory) {
+            await FileSystem.writeAsStringAsync(dest, json, { encoding: FileSystem.EncodingType.UTF8 });
+        } else {
+            console.warn('exportDatabaseAsJSON: expo-file-system.writeAsStringAsync not available in this environment; skipping JSON export to file.');
+            // fallback: return the JSON string for the caller to handle
+            // but keep return value consistent by returning null path
+            return null;
+        }
         console.log('Exported DB JSON to', dest);
         return dest;
     } catch (e) {
@@ -452,6 +493,7 @@ export async function exportDatabaseAsJSON(filename) {
  */
 export async function importDatabaseFromJSON(uri) {
     try {
+        if (!FileSystem || typeof FileSystem.readAsStringAsync !== 'function') throw new Error('expo-file-system.readAsStringAsync not available');
         const jsonStr = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.UTF8 });
         const payload = JSON.parse(jsonStr || '{}');
         const db = await getDbConnection();
