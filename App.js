@@ -6,7 +6,6 @@ import {
     StyleSheet,
     Text,
     View,
-    SafeAreaView,
     TouchableOpacity,
     TextInput,
     ScrollView,
@@ -18,25 +17,25 @@ import {
     TouchableWithoutFeedback,
     Modal,
 } from 'react-native';
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 
 // --- NEW OFFLINE-FIRST INTEGRATION ---
 // Import DB functions from external file
 import { getDbConnection, initializeDatabase, exportDatabase, ensureDbPersisted } from './database'; 
+import ReusableButton from './components/ReusableButton';
 import { Share } from 'react-native';
 import uuid from 'react-native-uuid';
 import NetInfo from '@react-native-community/netinfo';
 
 // --- Color Definitions (from DRAFT 1) ---
-const PRIMARY_BLUE = '#2563EB';
-// Modern bright blue
-const ACCENT_GREEN = '#10B981'; // Success/Synced
-const DARK_BLUE = '#1E40AF';
-// Darker shade for text contrast
-const LIGHT_OFF_WHITE = '#F8FAFC'; // Modern light background
-const ERROR_RED = '#EF4444';
-// Modern red for errors
-const WARNING_ORANGE = '#F59E0B'; // Modern amber for warnings
+// Business-style palette (muted, corporate)
+const PRIMARY_BLUE = '#0B3D91'; // deep naval blue for primary actions
+const ACCENT_GREEN = '#0A7A4F'; // subdued success green
+const DARK_BLUE = '#07203C'; // darker navy for text and accents
+const LIGHT_OFF_WHITE = '#F5F7FA'; // subtle off-white for backgrounds
+const ERROR_RED = '#B91C1C'; // strong but professional error red
+const WARNING_ORANGE = '#B45309'; // toned-down amber for warnings
 const GRAY_50 = '#F9FAFB';
 const GRAY_100 = '#F3F4F6';
 const GRAY_200 = '#E5E7EB';
@@ -102,6 +101,8 @@ async function loadProductsFromDb(db) {
             price: p.price,
             quantity: p.quantity,
             sku: generateSku(p.name, p.id), // Calculate SKU for display
+            // Pass through expiration_date from DB so UI can show expiry state
+            expiration_date: p.expiration_date || null,
             syncStatus: p.is_synced === 1 ? 'SYNCED' : 'PENDING_SYNC',
             lastTransaction: p.last_transaction_note || 'N/A', // Map DB note to UI field
             is_deleted: p.is_deleted,
@@ -182,6 +183,7 @@ async function syncData(db, onSyncComplete) {
             await uploadChangesToRemote(pendingChanges); 
 
             // 2. Mark successful changes as synced in a single transaction
+            let hadQueueError = false;
             await db.withTransactionAsync(async () => {
                 for (const row of pendingChanges) {
                     if (row.is_deleted === 1) {
@@ -266,6 +268,8 @@ const LoginScreen = ({ handleLogin, openForgot }) => {
     const [username, setUsername] = useState('admin');
     const [password, setPassword] = useState('password123');
     const [showPassword, setShowPassword] = useState(false);
+    // Login screen state
+
     return (
         <KeyboardAvoidingView
             style={styles.fullScreenCenter}
@@ -330,20 +334,50 @@ const LoginScreen = ({ handleLogin, openForgot }) => {
 };
 
 
-const ProductCard = ({ product, onEdit, onDelete }) => {
+const ProductCard = ({ product, onEdit, onDelete, onPress }) => {
     // Uses the calculated 'quantity' and derived 'syncStatus' from loadProductsFromDb
     const isLowStock = product.quantity <= 5;
     const syncStatusStyle = product.syncStatus === 'SYNCED' ? styles.statusSynced : styles.statusPending;
+    // Determine expiry badge based on expiration_date
+    let expiryBadge = null;
+    let isExpired = false;
+    if (product.expiration_date) {
+        const today = new Date();
+        const expDate = new Date(product.expiration_date);
+        const diffDays = Math.ceil((expDate - today) / (1000 * 60 * 60 * 24));
+        if (!isNaN(diffDays)) {
+            if (diffDays <= 0) {
+                isExpired = true;
+                expiryBadge = (
+                    <View style={[styles.expiryBadge, { backgroundColor: ERROR_LIGHT, borderColor: ERROR_RED }] }>
+                        <Ionicons name="alert-circle" size={14} color={ERROR_RED} style={{ marginRight: 6 }} />
+                        <Text style={[styles.badgeText, { color: ERROR_RED }]}>Expired</Text>
+                    </View>
+                );
+            } else if (diffDays <= 7) {
+                expiryBadge = (
+                    <View style={[styles.expiryBadge, { backgroundColor: WARNING_LIGHT, borderColor: WARNING_ORANGE }] }>
+                        <Ionicons name="time-outline" size={14} color={WARNING_ORANGE} style={{ marginRight: 6 }} />
+                        <Text style={[styles.badgeText, { color: WARNING_ORANGE }]}>Expiring</Text>
+                    </View>
+                );
+            }
+        }
+    }
 
     return (
         <TouchableOpacity
-            style={[styles.productCard, isLowStock && styles.productCardLowStockBorder]}
+            style={[styles.productCard, isLowStock && styles.productCardLowStockBorder, isExpired && styles.productCardExpired]}
             activeOpacity={0.9}
+            onPress={() => onPress ? onPress(product) : null}
         >
             <View style={styles.cardContent}>
                 <View style={styles.productHeader}>
                     <View style={{ flex: 1 }}>
-                        <Text style={styles.productName}>{product.name}</Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <Text style={styles.productName}>{product.name}</Text>
+                            {expiryBadge}
+                        </View>
                         <Text style={styles.productSku}>{product.sku}</Text>
                     </View>
 
@@ -375,6 +409,9 @@ const ProductCard = ({ product, onEdit, onDelete }) => {
                         Last Note: {product.lastTransaction}
                     </Text>
                 )}
+                {product.expiration_date ? (
+                    <Text style={[styles.helperText, { marginTop: 8, color: isExpired ? ERROR_RED : WARNING_ORANGE }]}>Expires: {new Date(product.expiration_date).toLocaleDateString()}</Text>
+                ) : null}
             </View>
 
             <View style={styles.cardActions}>
@@ -397,6 +434,911 @@ const ProductCard = ({ product, onEdit, onDelete }) => {
                 </TouchableOpacity>
             </View>
         </TouchableOpacity>
+    );
+};
+
+// --------------------------
+// Additional UC Screens
+// --------------------------
+
+const ReportScreen = ({ products }) => {
+    const totalItems = products.reduce((s, p) => s + (p.quantity || 0), 0);
+    const totalValue = products.reduce((s, p) => s + ((p.price || 0) * (p.quantity || 0)), 0);
+    const lowStock = products.filter(p => p.quantity <= 5).length;
+
+    return (
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 140 }}>
+            <View style={styles.detailOuter}>
+                <View style={styles.detailCard}>
+            <Text style={[styles.formTitle]}>Inventory Report</Text>
+            <View style={{ marginTop: 12 }}>
+                <Text style={styles.helperText}>Total distinct products: <Text style={{ fontWeight: '800' }}>{products.length}</Text></Text>
+                <Text style={styles.helperText}>Total items in stock: <Text style={{ fontWeight: '800' }}>{totalItems}</Text></Text>
+                <Text style={styles.helperText}>Estimated inventory value: <Text style={{ fontWeight: '800' }}>{formatPrice(totalValue)}</Text></Text>
+                <Text style={[styles.helperText, { marginTop: 8 }]}>Products low on stock (&le;5 units): <Text style={{ fontWeight: '800', color: ERROR_RED }}>{lowStock}</Text></Text>
+            </View>
+            <View style={{ height: 14 }} />
+            <Text style={styles.label}>Top 10 Most Stocked</Text>
+            {products.slice().sort((a,b)=> (b.quantity||0)-(a.quantity||0)).slice(0,10).map(p => (
+                <View key={p.id} style={{ paddingVertical: 10, borderBottomWidth: 1, borderColor: GRAY_200 }}>
+                    <Text style={{ fontWeight: '700' }}>{p.name} • {formatPrice(p.price)}</Text>
+                    <Text style={styles.helperText}>{p.quantity} pcs • {p.sku}</Text>
+                </View>
+            ))}
+                </View>
+            </View>
+        </ScrollView>
+    );
+};
+
+const StockHistoryScreen = ({ db }) => {
+    const [rows, setRows] = React.useState([]);
+
+    useEffect(() => {
+        let mounted = true;
+        (async () => {
+            if (!db) return setRows([]);
+            try {
+                // Show last 200 stock transactions
+                const txs = await db.getAllAsync(`SELECT st.*, p.name as product_name FROM stock_transactions st LEFT JOIN products p ON p.id = st.product_id ORDER BY timestamp DESC LIMIT 200;`);
+                if (mounted) setRows(txs || []);
+            } catch (e) {
+                console.error('Failed to load stock history', e);
+            }
+        })();
+        return () => { mounted = false; };
+    }, [db]);
+
+    return (
+        <ScrollView style={{ padding: 16 }}>
+            <Text style={[styles.formTitle]}>Stock History</Text>
+            {rows.length === 0 ? (
+                <Text style={styles.helperText}>No recent stock activity.</Text>
+            ) : rows.map(r => (
+                <View key={r.id} style={{ paddingVertical: 8, borderBottomWidth: 1, borderColor: GRAY_200 }}>
+                    <Text style={{ fontWeight: '700' }}>{r.product_name || r.product_id} — {r.type}</Text>
+                    <Text style={styles.helperText}>{r.quantity_change >= 0 ? '+'+r.quantity_change : r.quantity_change} pcs • {r.timestamp}</Text>
+                    {r.note ? <Text style={styles.productSku}>{r.note}</Text> : null}
+                </View>
+            ))}
+        </ScrollView>
+    );
+};
+
+const UsersScreen = ({ db, setCurrentUser, currentUser }) => {
+    const [users, setUsers] = React.useState([]);
+    const [editingUser, setEditingUser] = React.useState(null);
+    const [newUser, setNewUser] = React.useState({ username: '', password: '', role: 'Staff' });
+
+    const load = useCallback(async () => {
+        if (!db) return setUsers([]);
+        try {
+            // users table uses username as primary key (no numeric id column)
+            const all = await db.getAllAsync(`SELECT username, role FROM users ORDER BY username COLLATE NOCASE ASC;`);
+            // Normalize rows to include a stable key
+            setUsers((all || []).map(r => ({ username: r.username, role: r.role })));
+        } catch (e) { console.error(e); }
+    }, [db]);
+
+    useEffect(() => { load(); }, [load]);
+
+    const addUser = async () => {
+        if (currentUser?.role !== 'Administrator') { Alert.alert('Access denied', 'Only administrators may create users.'); return; }
+        if (!newUser.username || !newUser.password) { Alert.alert('Missing', 'Username and password are required.'); return; }
+        try {
+            await db.runAsync(`INSERT INTO users (username, password, role) VALUES (?, ?, ?);`, [newUser.username, newUser.password, newUser.role]);
+            setNewUser({ username: '', password: '', role: 'Staff' });
+            await load();
+        } catch (e) {
+            Alert.alert('Create Failed', e?.message || String(e));
+        }
+    };
+
+    const deleteUser = async (username) => {
+        if (currentUser?.role !== 'Administrator') { Alert.alert('Access denied', 'Only administrators may delete users.'); return; }
+        if (!username) return;
+        try {
+            // Prevent deleting logged-in admin
+            if (currentUser?.username === username) { Alert.alert('Forbidden', 'You cannot delete your own account while logged in.'); return; }
+
+            // Don't allow removing the last admin
+            const admins = await db.getFirstAsync(`SELECT COUNT(1) as cnt FROM users WHERE role = 'Administrator';`);
+            const adminCount = Number(admins?.cnt || admins?.COUNT || 0);
+            const targetRow = await db.getFirstAsync(`SELECT role FROM users WHERE username = ?;`, [username]);
+            const targetIsAdmin = targetRow?.role === 'Administrator';
+            if (targetIsAdmin && adminCount <= 1) {
+                Alert.alert('Cannot Delete', 'Cannot delete the last administrator account. Create another admin before removing this one.');
+                return;
+            }
+
+            await db.runAsync(`DELETE FROM users WHERE username = ?;`, [username]);
+            await load();
+            if (currentUser?.username === username) setCurrentUser(null);
+        } catch (e) {
+            Alert.alert('Delete Failed', e?.message || String(e));
+        }
+    };
+
+    // Edit user helper
+    const openEditUser = (u) => {
+        setEditingUser({ username: u.username, role: u.role, password: '' });
+    };
+
+    const saveEditUser = async () => {
+        if (currentUser?.role !== 'Administrator') { Alert.alert('Access denied', 'Only administrators may edit users.'); return; }
+        if (!editingUser?.username) return;
+        try {
+            if (editingUser.password && editingUser.password.length > 0) {
+                await db.runAsync(`UPDATE users SET password = ? WHERE username = ?;`, [editingUser.password, editingUser.username]);
+            }
+            await db.runAsync(`UPDATE users SET role = ? WHERE username = ?;`, [editingUser.role, editingUser.username]);
+            setEditingUser(null);
+            await load();
+        } catch (e) {
+            Alert.alert('Update Failed', e?.message || String(e));
+        }
+    };
+
+    const cancelEdit = () => setEditingUser(null);
+
+    return (
+        <ScrollView style={{ padding: 16 }}>
+            <Text style={[styles.formTitle]}>User Accounts</Text>
+            <Text style={styles.helperText}>Manage local users (offline accounts)</Text>
+
+            <View style={{ marginTop: 12 }}>
+                {users.map(u => (
+                    <View key={u.username} style={{ paddingVertical: 10, borderBottomWidth: 1, borderColor: GRAY_200, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <View>
+                            <Text style={{ fontWeight: '700' }}>{u.username}</Text>
+                            <Text style={styles.helperText}>{u.role}</Text>
+                        </View>
+                            <View style={{ flexDirection: 'row', gap: 8 }}>
+                                <TouchableOpacity onPress={() => openEditUser(u)} style={styles.iconButton}><Ionicons name="create-outline" size={18} color={PRIMARY_BLUE} /></TouchableOpacity>
+                                <TouchableOpacity onPress={() => {
+                                    if (currentUser?.role !== 'Administrator') { Alert.alert('Access denied', 'Only administrators can switch the active user.'); return; }
+                                    setCurrentUser(u);
+                                }} style={styles.iconButton}><Ionicons name="person-circle" size={18} color={PRIMARY_BLUE} /></TouchableOpacity>
+                                <TouchableOpacity onPress={() => deleteUser(u.username)} style={[styles.iconButton, styles.iconButtonDelete]} accessibilityLabel={`Delete ${u.username}`}><Ionicons name="trash-outline" size={18} color={ERROR_RED} /></TouchableOpacity>
+                            </View>
+                    </View>
+                ))}
+            </View>
+
+            <Text style={[styles.label, { marginTop: 16 }]}>Create New User</Text>
+            <TextInput style={styles.inputForm} placeholder='Username' value={newUser.username} onChangeText={(t)=>setNewUser(prev=>({ ...prev, username: t }))} />
+            <TextInput style={styles.inputForm} placeholder='Password' secureTextEntry value={newUser.password} onChangeText={(t)=>setNewUser(prev=>({ ...prev, password: t }))} />
+            <View style={{ marginTop: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Text style={styles.helperText}>Role</Text>
+                <View style={{ flexDirection: 'row' }}>
+                    <TouchableOpacity onPress={() => setNewUser(prev=>({...prev, role: 'Staff'}))} style={[styles.smallPill, { backgroundColor: newUser.role === 'Staff' ? '#E5EFF6' : 'transparent', paddingHorizontal: 10 }]}><Text style={{ fontWeight: '700' }}>Staff</Text></TouchableOpacity>
+                    <View style={{ width: 8 }} />
+                    <TouchableOpacity onPress={() => setNewUser(prev=>({...prev, role: 'Administrator'}))} style={[styles.smallPill, { backgroundColor: newUser.role === 'Administrator' ? '#E5EFF6' : 'transparent', paddingHorizontal: 10 }]}><Text style={{ fontWeight: '700' }}>Admin</Text></TouchableOpacity>
+                </View>
+            </View>
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginTop: 8 }}>
+                <TouchableOpacity style={styles.saveButton} onPress={addUser}><Text style={styles.saveButtonText}>Create</Text></TouchableOpacity>
+            </View>
+
+            {/* Edit User Modal */}
+            <Modal visible={!!editingUser} transparent animationType="slide" onRequestClose={cancelEdit}>
+                <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.35)', justifyContent: 'center', padding: 20 }}>
+                    <View style={{ backgroundColor: PURE_WHITE, borderRadius: 12, padding: 16 }}>
+                        <Text style={[styles.formTitle, { marginBottom: 6 }]}>{editingUser?.username ? `Edit ${editingUser.username}` : 'Edit User'}</Text>
+
+                        <Text style={styles.label}>Role</Text>
+                        <View style={{ flexDirection: 'row', marginBottom: 8 }}>
+                            <TouchableOpacity onPress={() => setEditingUser(prev=>({...prev, role: 'Staff'}))} style={[styles.smallPill, { marginRight: 8, backgroundColor: editingUser?.role === 'Staff' ? '#E5EFF6' : 'transparent' }]}><Text style={{ fontWeight: '700' }}>Staff</Text></TouchableOpacity>
+                            <TouchableOpacity onPress={() => setEditingUser(prev=>({...prev, role: 'Administrator'}))} style={[styles.smallPill, { backgroundColor: editingUser?.role === 'Administrator' ? '#E5EFF6' : 'transparent' }]}><Text style={{ fontWeight: '700' }}>Admin</Text></TouchableOpacity>
+                        </View>
+
+                        <Text style={styles.label}>New Password (leave blank to keep current)</Text>
+                        <TextInput style={styles.inputForm} secureTextEntry value={editingUser?.password || ''} onChangeText={(t)=>setEditingUser(prev=>({...prev, password: t}))} />
+
+                        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginTop: 12 }}>
+                            <TouchableOpacity style={[styles.cancelButton, { marginRight: 8 }]} onPress={cancelEdit}><Text style={styles.cancelButtonText}>Cancel</Text></TouchableOpacity>
+                            <TouchableOpacity style={styles.saveButton} onPress={saveEditUser}><Text style={styles.saveButtonText}>Save</Text></TouchableOpacity>
+                        </View>
+                    </View>
+                </View>
+            </Modal>
+        </ScrollView>
+    );
+};
+
+const RecentSalesScreen = ({ db }) => {
+    const [sales, setSales] = React.useState([]);
+
+    useEffect(() => {
+        let mounted = true;
+        (async () => {
+            if (!db) return;
+            try {
+                const rows = await db.getAllAsync(`SELECT * FROM sales ORDER BY timestamp DESC LIMIT 100;`);
+                if (mounted) setSales(rows || []);
+            } catch (e) { console.error('Failed to load recent sales', e); }
+        })();
+        return () => { mounted = false; };
+    }, [db]);
+
+    return (
+        <ScrollView style={{ padding: 16 }}>
+            <Text style={[styles.formTitle]}>Recent Sales</Text>
+            {sales.length === 0 ? (
+                <View style={{ alignItems: 'center', marginTop: 40 }}>
+                    <Ionicons name="receipt-outline" size={48} color={GRAY_300} style={{ marginBottom: 12 }} />
+                    <Text style={[styles.helperText, { fontSize: 16, color: GRAY_400 }]}>No sales activity recorded recently</Text>
+                </View>
+            ) : (
+                <View style={{ gap: 12 }}>
+                    {sales.slice(0, 20).map(s => (
+                        <View key={s.id} style={{
+                            backgroundColor: PURE_WHITE,
+                            borderRadius: 12,
+                            padding: 16,
+                            shadowColor: '#0B3D91',
+                            shadowOffset: { width: 0, height: 4 },
+                            shadowOpacity: 0.08,
+                            shadowRadius: 10,
+                            elevation: 3,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                        }}>
+                            <View style={{
+                                width: 44,
+                                height: 44,
+                                borderRadius: 12,
+                                backgroundColor: LIGHT_BLUE,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                marginRight: 14,
+                            }}>
+                                <Ionicons name="pricetag-outline" size={26} color={PRIMARY_BLUE} />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                                <Text style={{ fontWeight: '800', fontSize: 15, color: DARK_BLUE }}>
+                                    #{s.id} <Text style={{ fontWeight: '400', color: GRAY_400, fontSize: 13 }}>• {s.timestamp ? new Date(s.timestamp).toLocaleString() : ''}</Text>
+                                </Text>
+                                <Text style={[styles.helperText, { marginTop: 2, fontSize: 13 }]}>Total: <Text style={{ fontWeight: '700', color: ACCENT_GREEN }}>{s.total_amount ? formatPrice(s.total_amount) : '—'}</Text></Text>
+                                {s.note ? <Text style={[styles.helperText, { fontSize: 12, marginTop: 2 }]}><Ionicons name="document-text-outline" size={13} color={GRAY_400} /> {s.note}</Text> : null}
+                            </View>
+                        </View>
+                    ))}
+                </View>
+            )}
+        </ScrollView>
+    );
+};
+
+const ExpiringItemsScreen = ({ db, onUpdatedExpiration }) => {
+    const [rows, setRows] = React.useState([]);
+    const [lookaheadDays, setLookaheadDays] = React.useState(120);
+    const [customDays, setCustomDays] = React.useState('');
+    const [refreshToken, setRefreshToken] = React.useState(0);
+
+    const computeDaysLeft = (d) => {
+        try {
+            const now = new Date();
+            const exp = new Date(d);
+            // Round up partial days so that same-day expiries show 0
+            const msPerDay = 24 * 60 * 60 * 1000;
+            return Math.ceil((exp - now) / msPerDay);
+        } catch (e) { return null; }
+    };
+
+    const severityFor = (days) => {
+        if (days == null) return { label: 'Unknown', color: GRAY_400 };
+        if (days <= 0) return { label: 'Expired', color: ERROR_RED };
+        if (days <= 7) return { label: 'Urgent', color: ERROR_RED };
+        if (days <= 30) return { label: 'Near-term', color: WARNING_ORANGE };
+        return { label: 'Upcoming', color: PRIMARY_BLUE };
+    };
+
+    useEffect(() => {
+        let mounted = true;
+        (async () => {
+            if (!db) return;
+            try {
+                const now = new Date();
+                const cutoffDate = new Date(now.setDate(now.getDate() + Number(lookaheadDays)));
+                const cutoffIso = cutoffDate.toISOString();
+
+                // Fetch products with an expiration_date <= cutoff
+                const items = await db.getAllAsync(`SELECT id, name, quantity, sku, expiration_date FROM products WHERE expiration_date IS NOT NULL AND expiration_date <> '' AND expiration_date <= ? ORDER BY expiration_date ASC;`, [cutoffIso]);
+
+                // enrich with daysLeft and severity
+                const enriched = (items || []).map(it => {
+                    const daysLeft = computeDaysLeft(it.expiration_date);
+                    const sev = severityFor(daysLeft);
+                    return { ...it, daysLeft, severity: sev };
+                });
+
+                if (mounted) setRows(enriched);
+            } catch (e) { console.error('Failed to load expiring items', e); }
+        })();
+        return () => { mounted = false; };
+    }, [db, lookaheadDays, refreshToken]);
+
+    const updateExpiration = async (id, isoDate) => {
+        if (!db) return;
+        try {
+            const now = new Date().toISOString();
+            await db.runAsync(`UPDATE products SET expiration_date = ?, is_synced = 0, updated_at = ? WHERE id = ?;`, [isoDate, now, id]);
+            // refresh list
+            setRefreshToken(prev => prev + 1);
+            // Request parent to reload products as well
+            if (typeof onUpdatedExpiration === 'function') {
+                try { await onUpdatedExpiration(); } catch (e) { /* ignore */ }
+            }
+            Alert.alert('Success', 'Expiration updated');
+        } catch (e) {
+            console.error('Failed to update expiration_date', e);
+            Alert.alert('Error', 'Unable to update expiration.');
+        }
+    };
+
+    const quickOptions = [7, 30, 90, 120];
+
+    const formatShortDate = (iso) => {
+        try {
+            const d = new Date(iso);
+            // friendly short date: Nov 30, 2025
+            return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+        } catch (e) { return iso ? iso.split('T')[0] : '—'; }
+    };
+
+    return (
+        <ScrollView style={{ padding: 16 }}>
+            <Text style={[styles.formTitle]}>Expiring Items (next {lookaheadDays} days)</Text>
+
+            {/* Lookahead controls */}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' }}>
+                {quickOptions.map(opt => (
+                    <TouchableOpacity key={opt} onPress={() => { setLookaheadDays(opt); setCustomDays(''); }} style={[styles.smallPill, { borderColor: lookaheadDays === opt ? PRIMARY_BLUE : GRAY_200, backgroundColor: lookaheadDays === opt ? LIGHT_BLUE : PURE_WHITE }] }>
+                        <Text style={{ fontWeight: lookaheadDays === opt ? '800' : '700', color: lookaheadDays === opt ? PRIMARY_BLUE : DARK_BLUE }}>{opt}d</Text>
+                    </TouchableOpacity>
+                ))}
+            </View>
+
+            {/* custom input + apply placed below to make it clearly reachable */}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+                <TextInput placeholder="Enter custom days (e.g. 45)" keyboardType="numeric" value={customDays} onChangeText={t => setCustomDays(t.replace(/[^0-9]/g, ''))} style={[styles.inputForm, { width: 140, height: 44, paddingVertical: 8 }]} />
+                <TouchableOpacity onPress={() => { const n = Number(customDays); if (n > 0) setLookaheadDays(n); }} style={[styles.saveButton, { paddingHorizontal: 18, height: 44 }]}> 
+                    <Text style={styles.saveButtonText}>Apply</Text>
+                </TouchableOpacity>
+                {/* helper / accessibility */}
+                <Text style={[styles.helperText, { marginLeft: 8 }]}>Or tap the quick options above</Text>
+            </View>
+
+            {rows.length === 0 ? (
+                <Text style={styles.helperText}>No products are currently flagged for imminent expiration.</Text>
+            ) : (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12 }}>
+                    {rows.map((r) => {
+                        const daysLeft = r.daysLeft ?? lookaheadDays;
+                        const progressPct = Math.round(Math.max(0, Math.min(1, (lookaheadDays - daysLeft) / (lookaheadDays || 1))) * 100);
+                        const colStyle = { marginBottom: 12, width: screenWidth >= 640 ? '48%' : '100%' };
+                        return (
+                            <View key={r.id} style={[styles.detailOuter, styles.expiryCard, (r.daysLeft != null && r.daysLeft <= 0) ? styles.expiryCardExpired : {}, colStyle]}>
+                                <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
+
+                                    <View style={[styles.expiryAvatar, { backgroundColor: r.severity?.color ? r.severity.color + '22' : LIGHT_BLUE, position: 'relative', overflow: 'visible' }] }>
+                                        {/* Icon overlays for severity */}
+                                        {r.severity?.label === 'Urgent' || r.severity?.label === 'Expired' ? (
+                                            <Ionicons name="alert-circle" size={22} color={ERROR_RED} style={{ position: 'absolute', top: -10, right: -10, zIndex: 2, backgroundColor: PURE_WHITE, borderRadius: 12 }} />
+                                        ) : r.severity?.label === 'Near-term' ? (
+                                            <Ionicons name="time-outline" size={22} color={WARNING_ORANGE} style={{ position: 'absolute', top: -10, right: -10, zIndex: 2, backgroundColor: PURE_WHITE, borderRadius: 12 }} />
+                                        ) : (
+                                            <Ionicons name="calendar-outline" size={22} color={PRIMARY_BLUE} style={{ position: 'absolute', top: -10, right: -10, zIndex: 2, backgroundColor: PURE_WHITE, borderRadius: 12 }} />
+                                        )}
+                                        <Text style={[styles.expiryAvatarText, { color: r.severity?.color || DARK_BLUE }]}>{(r.name || '—').split(' ').map(s=>s[0]).slice(0,2).join('').toUpperCase()}</Text>
+                                    </View>
+
+                                    <View style={{ flex: 1 }}>
+                                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                                            <View style={{ flex: 1, paddingRight: 8 }}>
+                                                <Text style={{ fontWeight: '800', fontSize: 16, color: DARK_BLUE }}>{r.name}</Text>
+                                                <Text style={[styles.helperText, { marginTop: 6 }]}>{r.sku ? r.sku + ' • ' : ''}{r.quantity} pcs</Text>
+                                            </View>
+
+                                            <View style={{ alignItems: 'flex-end' }}>
+                                                <View style={[styles.expiryBadge, { backgroundColor: r.severity?.color ? r.severity.color + '18' : '#EEE' }] }>
+                                                    <Text style={[styles.badgeText, { color: r.severity?.color || DARK_BLUE }]}>{r.severity?.label}</Text>
+                                                </View>
+                                                <Text style={{ fontWeight: '800', marginTop: 8, color: r.daysLeft != null && r.daysLeft <= 7 ? ERROR_RED : DARK_BLUE, fontSize: 14 }}>{r.daysLeft != null ? `${r.daysLeft}d` : '—'}</Text>
+                                                <Text style={[styles.helperText, { marginTop: 4 }]}>{r.daysLeft != null && r.daysLeft <= 0 ? 'Already expired' : 'days left'}</Text>
+                                            </View>
+                                        </View>
+
+                                        <View style={{ marginTop: 12 }}>
+                                            <View style={styles.progressBarOuter} accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: lookaheadDays, now: (r.daysLeft != null ? Math.max(0, Math.min(lookaheadDays - r.daysLeft, lookaheadDays)) : 0) }}>
+                                                <View style={[styles.progressBarInner, { width: `${progressPct}%`, backgroundColor: r.severity?.color || PRIMARY_BLUE }]} />
+                                            </View>
+
+                                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 8, alignItems: 'center' }}>
+                                                <Text style={[styles.helperText, { fontSize: 12 }]}><Ionicons name="calendar-outline" size={14} color={GRAY_400} />  {formatShortDate(r.expiration_date)}</Text>
+                                                <Text style={[styles.helperText, { fontSize: 12, textAlign: 'right' }]}>{r.daysLeft != null ? (r.daysLeft <= 0 ? 'Expired' : `${r.daysLeft} day${r.daysLeft === 1 ? '' : 's'} left`) : '—'}</Text>
+                                            </View>
+                                            {/* quick action buttons to change expiry */}
+                                            <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+                                                <TouchableOpacity onPress={() => {
+                                                    const d = new Date(); d.setDate(d.getDate() - 1);
+                                                    updateExpiration(r.id, d.toISOString());
+                                                }} style={[styles.smallPill, { borderColor: ERROR_RED, backgroundColor: ERROR_LIGHT }]}>
+                                                    <Ionicons name="alert-circle" size={14} color={ERROR_RED} />
+                                                    <Text style={{ color: ERROR_RED, fontWeight: '700', marginLeft: 6 }}>Mark Expired</Text>
+                                                </TouchableOpacity>
+
+                                                <TouchableOpacity onPress={() => {
+                                                    const d = new Date(); d.setDate(d.getDate() + 7);
+                                                    updateExpiration(r.id, d.toISOString());
+                                                }} style={[styles.smallPill, { borderColor: WARNING_ORANGE, backgroundColor: WARNING_LIGHT }]}>
+                                                    <Ionicons name="time-outline" size={14} color={WARNING_ORANGE} />
+                                                    <Text style={{ color: WARNING_ORANGE, fontWeight: '700', marginLeft: 6 }}>Set ~7d</Text>
+                                                </TouchableOpacity>
+
+                                                <TouchableOpacity onPress={() => updateExpiration(r.id, null)} style={[styles.smallPill, { borderColor: GRAY_200 }]}>
+                                                    <Ionicons name="close-circle" size={14} color={GRAY_400} />
+                                                    <Text style={{ color: GRAY_400, fontWeight: '700', marginLeft: 6 }}>Clear</Text>
+                                                </TouchableOpacity>
+                                            </View>
+                                        </View>
+                                    </View>
+                                </View>
+                            </View>
+                        );
+                    })}
+                </View>
+            )}
+        </ScrollView>
+    );
+};
+
+const ProductDetailsScreen = ({ product, db, setScreen }) => {
+    const [row, setRow] = useState(null);
+    const [supplier, setSupplier] = useState(null);
+    const [loading, setLoading] = useState(false);
+    const [avgDailySales, setAvgDailySales] = useState(0);
+    const [totalSold30, setTotalSold30] = useState(0);
+    const [totalReceived, setTotalReceived] = useState(0);
+    const [reorderThreshold, setReorderThreshold] = useState(5);
+    const [error, setError] = useState(null);
+
+    const refresh = useCallback(async () => {
+        if (!product) return;
+        if (!db) {
+            setError('Database not available');
+            return;
+        }
+
+        setLoading(true);
+        setError(null);
+        try {
+            // Re-query product in case it changed or was deleted
+            const p = await db.getFirstAsync(`SELECT * FROM products WHERE id = ?;`, [product.id]);
+            if (!p) {
+                setRow(null);
+                setError('Product record not found in local database.');
+                setLoading(false);
+                return;
+            }
+            setRow(p);
+
+            // Supplier name (if suppliers table exists & supplier_id present)
+            if (p.supplier_id) {
+                try {
+                    const s = await db.getFirstAsync(`SELECT id, name FROM suppliers WHERE id = ?;`, [p.supplier_id]);
+                    setSupplier(s || null);
+                } catch (e) { setSupplier(null); }
+            } else setSupplier(null);
+
+            // Total sold in last 30 days
+            let sold30 = 0;
+            try {
+                const rowSold = await db.getFirstAsync(`SELECT COALESCE(SUM(si.quantity),0) as sold_30 FROM sale_items si JOIN sales s ON si.sale_id = s.id WHERE si.product_id = ? AND s.timestamp >= datetime('now','-30 days');`, [product.id]);
+                sold30 = Number(rowSold?.sold_30 || 0);
+            } catch (e) {
+                sold30 = 0; // table may not exist
+            }
+            setTotalSold30(sold30);
+            setAvgDailySales(Number((sold30 / 30).toFixed(2)));
+
+            // Total received (stock_transactions)
+            try {
+                const rowR = await db.getFirstAsync(`SELECT COALESCE(SUM(quantity_change),0) as received FROM stock_transactions WHERE product_id = ? AND quantity_change > 0;`, [product.id]);
+                setTotalReceived(Number(rowR?.received || 0));
+            } catch (e) {
+                setTotalReceived(0);
+            }
+
+            // Read reorder threshold from config
+            try {
+                const cfg = await db.getFirstAsync(`SELECT value FROM config WHERE key = 'low_stock_threshold';`);
+                const val = cfg?.value ?? '5';
+                setReorderThreshold(parseInt(val, 10) || 5);
+            } catch (e) { setReorderThreshold(5); }
+
+        } catch (e) {
+            console.error('Failed to load product details:', e);
+            setError('Failed to load product details.');
+        } finally {
+            setLoading(false);
+        }
+    }, [db, product]);
+
+    useEffect(()=>{ refresh(); }, [refresh]);
+
+    const isNarrow = screenWidth < 540; // responsive breakpoint for ProductDetails
+    const insets = useSafeAreaInsets();
+    const FOOTER_HEIGHT = 88; // px reserved for sticky footer
+
+    if (!product) return <View style={{ padding: 16 }}><Text style={styles.helperText}>No product selected.</Text></View>;
+    if (loading) return <View style={{ padding: 16 }}><Text style={styles.helperText}>Loading…</Text></View>;
+    if (error) return (
+        <View style={{ padding: 16 }}>
+            <Text style={[styles.formTitle]}>Product details</Text>
+            <Text style={[styles.fieldError]}>{error}</Text>
+            <View style={{ flexDirection: 'row', marginTop: 12 }}>
+                <TouchableOpacity style={styles.saveButton} onPress={refresh}><Text style={styles.saveButtonText}>Refresh</Text></TouchableOpacity>
+                <View style={{ width: 8 }} />
+                <TouchableOpacity style={styles.cancelButton} onPress={() => setScreen('inventoryList')}><Text style={styles.cancelButtonText}>Back to list</Text></TouchableOpacity>
+            </View>
+        </View>
+    );
+
+    // Use loaded row where possible
+    const p = row || product;
+    const currentStock = Number(p.quantity || 0);
+    const avg = Number(avgDailySales || 0);
+    const projectedDays = (avg > 0) ? Math.max(0, Math.round(currentStock / avg)) : null;
+    const isLow = currentStock <= (reorderThreshold || 5);
+
+    return (
+        <View style={{ flex: 1 }}>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: FOOTER_HEIGHT + insets.bottom + 18 }}>
+            {/* Top detail card: primary info + actions (no product image) */}
+            <View style={[styles.detailOuter, { padding: 14 }] }>
+                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                    <View style={{ flex: 1 }}>
+                        <Text style={styles.productName}>{p.name}</Text>
+                        <Text style={styles.productSku}>SKU: {p.sku || '—'}</Text>
+                        <Text style={[styles.productPrice, { marginTop: 6 }]}>{formatPrice(p.price || 0)}</Text>
+
+                        <View style={{ flexDirection: 'row', marginTop: 10, gap: 8, alignItems: 'center' }}>
+                            <View style={styles.tagChip}><Text style={{ fontWeight: '700', color: DARK_BLUE }}>{p.category || 'Uncategorized'}</Text></View>
+                            {supplier ? <View style={[styles.tagChip, { backgroundColor: '#F6FBFF' }]}><Text style={{ fontWeight: '700', color: PRIMARY_BLUE }}>{supplier.name}</Text></View> : null}
+                        </View>
+                    </View>
+
+                    <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={{ fontSize: 12, color: GRAY_400 }}>{p.updated_at ? new Date(p.updated_at).toLocaleString() : 'Unknown'}</Text>
+                        <View style={{ height: 10 }} />
+                        <View style={{ flexDirection: 'row' }}>
+                            <TouchableOpacity style={[styles.iconButton, { borderColor: GRAY_200, flexDirection: 'row', alignItems: 'center' }]} onPress={() => setScreen('edit', p)}>
+                                <Ionicons name="create-outline" size={16} color={DARK_BLUE} />
+                                <Text style={{ marginLeft: 6, fontWeight: '700', color: DARK_BLUE, fontSize: 12 }}>Edit</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity style={[styles.iconButton, { marginLeft: 8, borderColor: GRAY_200, flexDirection: 'row', alignItems: 'center' }]} onPress={() => setScreen('stockAdd', p)}>
+                                <Ionicons name="add-circle-outline" size={16} color={ACCENT_GREEN} />
+                                <Text style={{ marginLeft: 6, fontWeight: '700', color: ACCENT_GREEN, fontSize: 12 }}>Adjust</Text>
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+                </View>
+            </View>
+
+            {/* Master attributes */}
+            <View style={{ marginTop: 14 }}>
+                <Text style={styles.label}>Master Attributes</Text>
+                <View style={styles.columnCard}>
+                    <Text style={styles.helperText}><Text style={{ fontWeight: '700' }}>Price: </Text>{formatPrice(p.price || 0)}</Text>
+                    {p.description ? <Text style={styles.helperText}><Text style={{ fontWeight: '700' }}>Description: </Text>{p.description}</Text> : null}
+                    {p.category ? <Text style={styles.helperText}><Text style={{ fontWeight: '700' }}>Category: </Text>{p.category}</Text> : null}
+                    {p.supplier_id ? <Text style={styles.helperText}><Text style={{ fontWeight: '700' }}>Supplier: </Text>{supplier?.name || p.supplier_id}</Text> : null}
+                    {p.sku ? <Text style={styles.helperText}><Text style={{ fontWeight: '700' }}>SKU: </Text>{p.sku}</Text> : null}
+                </View>
+            </View>
+
+            {/* Two-column metrics/attributes */}
+            <View style={[styles.detailColumns, isNarrow ? { flexDirection: 'column' } : {}, { marginTop: 12 }] }>
+                <View style={[styles.detailLeft, isNarrow ? { minWidth: '100%', paddingRight: 0 } : {}]}>
+                    <View style={styles.columnCard}>
+                        <Text style={styles.label}>Inventory Snapshot</Text>
+                        <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', marginTop: 8 }}>
+                            <View style={[styles.smallPill, { backgroundColor: currentStock <= 0 ? '#FFF1F1' : '#F0FFF4' }]}>
+                                <Text style={{ fontWeight: '800', color: currentStock <= 0 ? ERROR_RED : ACCENT_GREEN }}>{currentStock} pcs</Text>
+                            </View>
+                            <View style={[styles.smallPill, { backgroundColor: isLow ? '#FFF7ED' : '#F5F7FA' }]}>
+                                <Text style={{ fontWeight: '700', color: isLow ? WARNING_ORANGE : GRAY_500 }}>{isLow ? 'Low stock' : 'Sufficient'}</Text>
+                            </View>
+                            {projectedDays !== null && (
+                                <View style={[styles.smallPill]}>
+                                    <Text style={{ fontWeight: '700' }}>{projectedDays} day{projectedDays !== 1 ? 's' : ''} left</Text>
+                                </View>
+                            )}
+                        </View>
+
+                        <View style={{ marginTop: 12 }}>
+                            <Text style={styles.helperText}><Text style={{ fontWeight: '700' }}>Average daily sales (30d): </Text>{avg.toFixed(2)} pcs/day</Text>
+                            <Text style={styles.helperText}><Text style={{ fontWeight: '700' }}>Received (total): </Text>{totalReceived} pcs</Text>
+                            <Text style={styles.helperText}><Text style={{ fontWeight: '700' }}>Last note: </Text>{p.last_transaction_note || '—'}</Text>
+                        </View>
+                    </View>
+                </View>
+
+                <View style={[styles.detailRight, isNarrow ? { minWidth: '100%', paddingLeft: 0, borderLeftWidth: 0, marginTop: 14 } : {}]}>
+                    <View style={styles.columnCard}>
+                        <Text style={[styles.label]}>Inventory Metrics</Text>
+                        <View style={[styles.metricRow, { marginTop: 8, flexWrap: 'wrap' }] }>
+                            <View style={[styles.metricCard, isNarrow ? { minWidth: '48%', marginBottom: 8 } : {}]}>
+                                <View style={styles.metricIconWrap}><Ionicons name="cube-outline" size={20} color={PRIMARY_BLUE} /></View>
+                                <View style={{ flex: 1, alignItems: 'flex-end' }}>
+                                    <Text style={styles.metricValue}>{currentStock}</Text>
+                                    <Text style={styles.metricLabel}>On hand</Text>
+                                </View>
+                            </View>
+
+                            <View style={[styles.metricCard, isNarrow ? { minWidth: '48%', marginBottom: 8 } : {}]}>
+                                <View style={styles.metricIconWrap}><Ionicons name="trending-up-outline" size={20} color={SECONDARY_BLUE} /></View>
+                                <View style={{ flex: 1, alignItems: 'flex-end' }}>
+                                    <Text style={styles.metricValue}>{avg.toFixed(2)}</Text>
+                                    <Text style={styles.metricLabel}>Avg / day (30d)</Text>
+                                </View>
+                            </View>
+
+                            <View style={[styles.metricCard, isNarrow ? { minWidth: '48%', marginBottom: 8 } : {}]}>
+                                <View style={styles.metricIconWrap}><Ionicons name="download-outline" size={20} color={ACCENT_GREEN} /></View>
+                                <View style={{ flex: 1, alignItems: 'flex-end' }}>
+                                    <Text style={styles.metricValue}>{totalReceived}</Text>
+                                    <Text style={styles.metricLabel}>Received total</Text>
+                                </View>
+                            </View>
+                        </View>
+
+                        <View style={{ marginTop: 12 }}>
+                            <Text style={styles.helperText}><Text style={{ fontWeight: '700' }}>Status:</Text> {isLow ? 'Low stock' : 'Sufficient'}</Text>
+                            {projectedDays !== null ? (
+                                <Text style={[styles.helperText, { marginTop: 8 }]}><Text style={{ fontWeight: '700' }}>Projected days until depletion:</Text> {projectedDays} day{projectedDays !== 1 ? 's' : ''}</Text>
+                            ) : (
+                                <Text style={[styles.helperText, { marginTop: 8 }]}><Text style={{ fontWeight: '700' }}>Projected depletion:</Text> — not enough history</Text>
+                            )}
+                        </View>
+                    </View>
+                </View>
+            </View>
+
+            </ScrollView>
+
+            <SafeAreaView edges={['bottom']} style={[styles.productDetailStickyFooter, { paddingBottom: insets.bottom }] }>
+                <View style={{ flex: 1 }} />
+                <TouchableOpacity style={[styles.cancelButton, { marginRight: 8 }]} onPress={refresh}><Text style={styles.cancelButtonText}>Refresh</Text></TouchableOpacity>
+                <TouchableOpacity style={styles.saveButton} onPress={() => setScreen('edit', p)}><Text style={styles.saveButtonText}>Edit Product</Text></TouchableOpacity>
+            </SafeAreaView>
+        </View>
+    );
+};
+
+const SystemConfigScreen = ({ db }) => {
+    const DEFAULT_CONFIG = {
+        regional_format: 'en-PH', // date/time/currency display
+        low_stock_threshold: '5', // integer
+        report_threshold: '10', // percent or units depending on report type
+        language: 'en',
+        notifications_enabled: '1', // '1' = on, '0' = off
+    };
+
+    const VALID_REGIONS = ['en-PH', 'en-US', 'en-GB', 'auto'];
+    const VALID_LANGS = ['en', 'tl'];
+
+    const [config, setConfig] = React.useState(DEFAULT_CONFIG);
+    const [errors, setErrors] = React.useState({});
+    const [loading, setLoading] = React.useState(true);
+    const [saving, setSaving] = React.useState(false);
+    const [revertedToDefaults, setRevertedToDefaults] = React.useState(false);
+
+    // Load config values from DB
+    useEffect(()=>{
+        let mounted = true;
+        (async ()=>{
+            if (!db) return setLoading(false);
+            try {
+                const rows = await db.getAllAsync(`SELECT key, value FROM config;`);
+                const obj = { ...DEFAULT_CONFIG };
+                (rows || []).forEach(r => {
+                    if (r.key) obj[r.key] = String(r.value ?? '');
+                });
+                if (mounted) setConfig(obj);
+            } catch(e){
+                console.error('Failed to read config', e);
+                Alert.alert('Error', 'Unable to load system configuration.');
+            } finally { if (mounted) setLoading(false); }
+        })();
+        return ()=>{ mounted = false; };
+    }, [db]);
+
+    const validate = () => {
+        const errs = {};
+        // low_stock_threshold: integer between 1 and 10000
+        const low = parseInt(config.low_stock_threshold || '', 10);
+        if (Number.isNaN(low) || low < 1 || low > 10000) errs.low_stock_threshold = 'Enter a whole number between 1 and 10000.';
+
+        // report_threshold: number 0-100
+        const rpt = parseFloat(config.report_threshold || '');
+        if (Number.isNaN(rpt) || rpt < 0 || rpt > 100) errs.report_threshold = 'Enter a number between 0 and 100.';
+
+        if (!VALID_REGIONS.includes(config.regional_format)) errs.regional_format = 'Select a valid regional format.';
+        if (!VALID_LANGS.includes(config.language)) errs.language = 'Select a supported language.';
+
+        setErrors(errs);
+        return Object.keys(errs).length === 0;
+    };
+
+    const saveSettings = async () => {
+        if (!db) { Alert.alert('Database Error', 'Local database not available.'); return; }
+        if (!validate()) { Alert.alert('Validation', 'Fix errors before saving.'); return; }
+
+        setSaving(true);
+        try {
+            // Use a transaction where possible
+            await db.withTransactionAsync(async () => {
+                const now = new Date().toISOString();
+                // Upsert each config key
+                for (const key of Object.keys(config)) {
+                    const value = String(config[key] ?? '');
+                    // Insert or replace into config table
+                    await db.runAsync(`INSERT OR REPLACE INTO config (key, value, updated_at) VALUES (?, ?, ?);`, [key, value, now]);
+
+                    // Flag for central sync by pushing a row to sync_queue
+                    try {
+                        const qid = uuid.v4();
+                        const payload = JSON.stringify({ key, value });
+                        await db.runAsync(`INSERT INTO sync_queue (id, item_type, item_id, action, payload, status, created_at) VALUES (?, 'config', ?, 'UPDATE', ?, 'PENDING', ?);`, [qid, key, payload, now]);
+                    } catch (e) {
+                        // Non-fatal — log and notify afterwards
+                        console.warn('Failed to enqueue config change for sync:', key, e?.message || e);
+                        hadQueueError = true;
+                        // We'll continue saving other keys
+                    }
+                }
+            });
+
+            // Check that at least one config change was enqueued
+            // If not, warn the admin that sync queue may not have been written
+            // if we reach here, we consider the save successful
+            setRevertedToDefaults(false);
+            if (hadQueueError) {
+                Alert.alert('Partial Success', 'Settings saved locally but flagged sync failed for some items. Manual sync may be required.');
+            } else {
+                Alert.alert('Success', 'System settings successfully saved. Changes will sync with the central system shortly.');
+            }
+
+        } catch (e) {
+            console.error('Failed to save settings:', e);
+            Alert.alert('Unable to save', 'Unable to save settings due to database error. Please try again later.');
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const revertToDefaults = () => {
+        Alert.alert('Confirm Revert', 'Are you sure you want to revert all settings to their default values? This action cannot be undone in the current session.', [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Revert', style: 'destructive', onPress: () => {
+                setConfig({ ...DEFAULT_CONFIG });
+                setErrors({});
+                setRevertedToDefaults(true);
+            }}
+        ]);
+    };
+
+    const manualTriggerSync = async () => {
+        if (!db) { Alert.alert('Database Error', 'Local database not available.'); return; }
+        try {
+            // Simple scan for PENDING config items and re-insert queue entries if needed
+            const pending = await db.getAllAsync(`SELECT * FROM sync_queue WHERE item_type = 'config' AND status = 'PENDING' ORDER BY created_at DESC LIMIT 50;`);
+            if (!pending || pending.length === 0) {
+                Alert.alert('Sync Queue', 'No pending config items to sync.');
+                return;
+            }
+            Alert.alert('Sync Triggered', 'Queued configuration changes will be picked up by the synchronization process.');
+        } catch (e) {
+            console.error('Manual sync trigger failed:', e);
+            Alert.alert('Sync Error', 'Failed to trigger sync. Changes are saved locally but may not be queued for central sync.');
+        }
+    };
+
+    if (loading) return (
+        <View style={{ padding: 16 }}><Text style={styles.helperText}>Loading settings…</Text></View>
+    );
+
+    return (
+        <ScrollView style={{ padding: 16 }}>
+            <Text style={[styles.formTitle]}>System Configuration</Text>
+
+            {/* Regional format */}
+            <Text style={[styles.label, { marginTop: 12 }]}>Regional Format</Text>
+            <Text style={styles.helperText}>Used for date/time/currency display</Text>
+            <View style={{ flexDirection: 'row', marginTop: 8, gap: 8 }}>
+                {VALID_REGIONS.map(r => (
+                    <TouchableOpacity key={r} onPress={() => setConfig(prev=>({...prev, regional_format: r}))} style={[styles.smallPill, { marginRight: 8, backgroundColor: config.regional_format === r ? '#E8F3FF' : 'transparent' }]}>
+                        <Text style={{ fontWeight: '700' }}>{r}</Text>
+                    </TouchableOpacity>
+                ))}
+            </View>
+            {errors.regional_format && <Text style={styles.fieldError}>{errors.regional_format}</Text>}
+
+            {/* Low stock threshold */}
+            <Text style={[styles.label, { marginTop: 12 }]}>Low stock alert threshold</Text>
+            <TextInput style={styles.inputForm} value={String(config.low_stock_threshold)} onChangeText={(t)=>setConfig(prev=>({...prev, low_stock_threshold: t.replace(/[^0-9]/g,'')}))} keyboardType='numeric' />
+            {errors.low_stock_threshold && <Text style={styles.fieldError}>{errors.low_stock_threshold}</Text>}
+
+            {/* Report threshold */}
+            <Text style={[styles.label, { marginTop: 12 }]}>Report threshold (%)</Text>
+            <Text style={styles.helperText}>Used for automated report generation thresholds</Text>
+            <TextInput style={styles.inputForm} value={String(config.report_threshold)} onChangeText={(t)=>setConfig(prev=>({...prev, report_threshold: t.replace(/[^0-9.]/g,'')}))} keyboardType='numeric' />
+            {errors.report_threshold && <Text style={styles.fieldError}>{errors.report_threshold}</Text>}
+
+            {/* Language */}
+            <Text style={[styles.label, { marginTop: 12 }]}>Language</Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+                {VALID_LANGS.map(l => (
+                    <TouchableOpacity key={l} onPress={() => setConfig(prev=>({...prev, language: l}))} style={[styles.smallPill, { backgroundColor: config.language === l ? '#E8F3FF' : 'transparent' }]}>
+                        <Text style={{ fontWeight: '700' }}>{l}</Text>
+                    </TouchableOpacity>
+                ))}
+            </View>
+            {errors.language && <Text style={styles.fieldError}>{errors.language}</Text>}
+
+            {/* Notifications */}
+            <Text style={[styles.label, { marginTop: 12 }]}>Notifications</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}>
+                <TouchableOpacity onPress={() => setConfig(prev=>({...prev, notifications_enabled: prev.notifications_enabled === '1' ? '0' : '1'}))} style={[styles.smallPill, { paddingHorizontal: 12 }] }>
+                    <Text style={{ fontWeight: '700' }}>{config.notifications_enabled === '1' ? 'Enabled' : 'Disabled'}</Text>
+                </TouchableOpacity>
+            </View>
+
+            {/* Actions */}
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginTop: 20 }}>
+                <TouchableOpacity style={[styles.cancelButton, { marginRight: 8 }]} onPress={revertToDefaults} disabled={saving}><Text style={styles.cancelButtonText}>Revert to Default</Text></TouchableOpacity>
+                <TouchableOpacity style={styles.saveButton} onPress={saveSettings} disabled={saving}><Text style={styles.saveButtonText}>{saving ? 'Saving…' : 'Save Settings'}</Text></TouchableOpacity>
+            </View>
+
+            {revertedToDefaults && (
+                <Text style={[styles.helperText, { marginTop: 10 }]}>Defaults loaded — press Save Settings to persist defaults to the device.</Text>
+            )}
+
+            <View style={{ marginTop: 16 }}>
+                <TouchableOpacity style={[styles.smallPill, { alignSelf: 'flex-start' }]} onPress={manualTriggerSync}><Text style={{ fontWeight: '700' }}>Trigger Pending Config Sync</Text></TouchableOpacity>
+            </View>
+        </ScrollView>
+    );
+};
+
+const SyncQueueScreen = ({ db }) => {
+    const [rows, setRows] = React.useState([]);
+
+    useEffect(()=>{
+        let mounted = true;
+        (async ()=>{
+            if (!db) return setRows([]);
+            try {
+                const q = await db.getAllAsync(`SELECT id, name, is_synced, is_deleted FROM products WHERE is_synced = 0 OR is_deleted = 1 ORDER BY updated_at DESC;`);
+                if (mounted) setRows(q || []);
+            } catch(e){ console.error('Failed to load sync queue', e); }
+        })();
+        return ()=>{ mounted = false; };
+    }, [db]);
+
+    return (
+        <ScrollView style={{ padding: 16 }}>
+            <Text style={[styles.formTitle]}>Sync Queue</Text>
+            {rows.length === 0 ? <Text style={styles.helperText}>No pending sync items.</Text> : rows.map(r => (
+                <View key={r.id} style={{ paddingVertical: 10, borderBottomWidth: 1, borderColor: GRAY_200 }}>
+                    <Text style={{ fontWeight: '700' }}>{r.name}</Text>
+                    <Text style={styles.helperText}>{r.is_deleted === 1 ? 'TO BE DELETED' : 'PENDING'}</Text>
+                </View>
+            ))}
+        </ScrollView>
     );
 };
 
@@ -503,7 +1445,8 @@ const InventorySummaryScreen = ({ products, setScreen, handleSync, isSyncing }) 
 const InventoryListScreen = ({ products, setScreen, onEdit, onDelete }) => {
     // ... (InventoryListScreen content remains the same)
     const [searchQuery, setSearchQuery] = useState('');
-    const [selectedFilter, setSelectedFilter] = useState('ALL'); // ALL | LOW | PENDING
+    // ALL | LOW | PENDING | ABOUT_TO_EXPIRE | EXPIRED
+    const [selectedFilter, setSelectedFilter] = useState('ALL');
     const [isSearchFocused, setIsSearchFocused] = useState(false);
     const [isScrolled, setIsScrolled] = useState(false);
     const searchInputRef = useRef(null);
@@ -530,11 +1473,25 @@ const InventoryListScreen = ({ products, setScreen, onEdit, onDelete }) => {
             return nameMatch || skuMatch;
         });
     }, [products, searchQuery]);
+    // Helper: derive expiry status from product.expiration_date
+    const getExpiryStatus = useCallback((p) => {
+        if (!p || !p.expiration_date) return null;
+        const now = new Date();
+        const d = new Date(p.expiration_date);
+        if (isNaN(d)) return null;
+        const days = Math.ceil((d - now) / (1000 * 60 * 60 * 24));
+        if (days <= 0) return 'EXPIRED';
+        if (days <= 7) return 'ABOUT_TO_EXPIRE';
+        return null;
+    }, []);
+
     const filteredProducts = useMemo(() => {
         if (selectedFilter === 'LOW') return filteredBySearch.filter(p => p.quantity <= 5);
         if (selectedFilter === 'PENDING') return filteredBySearch.filter(p => p.syncStatus !== 'SYNCED');
+        if (selectedFilter === 'ABOUT_TO_EXPIRE') return filteredBySearch.filter(p => getExpiryStatus(p) === 'ABOUT_TO_EXPIRE');
+        if (selectedFilter === 'EXPIRED') return filteredBySearch.filter(p => getExpiryStatus(p) === 'EXPIRED');
         return filteredBySearch;
-    }, [filteredBySearch, selectedFilter]);
+    }, [filteredBySearch, selectedFilter, getExpiryStatus]);
     // --- Render Logic ---
     const listContent = useMemo(() => {
         if (products.length === 0) {
@@ -568,7 +1525,7 @@ const InventoryListScreen = ({ products, setScreen, onEdit, onDelete }) => {
             );
         }
         return filteredProducts.map(p => (
-            <ProductCard key={p.id} product={p} onEdit={onEdit} onDelete={onDelete} />
+            <ProductCard key={p.id} product={p} onEdit={onEdit} onDelete={onDelete} onPress={() => setScreen('productDetails', p)} />
         ));
     }, [products, filteredProducts, onEdit, onDelete, clearSearch]);
 
@@ -632,6 +1589,8 @@ const InventoryListScreen = ({ products, setScreen, onEdit, onDelete }) => {
 
                                     <Ionicons name="close-circle" size={20} color="#666666" />
                                 </TouchableOpacity>
+
+                                
                             )}
 
                         </View>
@@ -689,15 +1648,26 @@ const InventoryListScreen = ({ products, setScreen, onEdit, onDelete }) => {
                     </TouchableOpacity>
           
                     <TouchableOpacity
-
-            style={[styles.chip, selectedFilter === 'PENDING' && styles.chipActive]}
-
-
+                        style={[styles.chip, selectedFilter === 'PENDING' && styles.chipActive]}
                         onPress={() => setSelectedFilter('PENDING')}
                     >
+                        <Text style={[styles.chipText, selectedFilter === 'PENDING' && styles.chipTextActive]}>Pending</Text>
+                    </TouchableOpacity>
 
-                <Text style={[styles.chipText, selectedFilter === 'PENDING' && styles.chipTextActive]}>Pending</Text>
-     
+                    <TouchableOpacity
+                        style={[styles.chip, selectedFilter === 'ABOUT_TO_EXPIRE' && styles.chipActive]}
+                        onPress={() => setSelectedFilter('ABOUT_TO_EXPIRE')}
+                    >
+                        <Ionicons name="time-outline" size={14} color={selectedFilter === 'ABOUT_TO_EXPIRE' ? WARNING_ORANGE : GRAY_400} style={{ marginRight: 6 }} />
+                        <Text style={[styles.chipText, selectedFilter === 'ABOUT_TO_EXPIRE' && styles.chipTextActive]}>About to Expire</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                        style={[styles.chip, selectedFilter === 'EXPIRED' && styles.chipActive]}
+                        onPress={() => setSelectedFilter('EXPIRED')}
+                    >
+                        <Ionicons name="alert-circle" size={14} color={selectedFilter === 'EXPIRED' ? ERROR_RED : GRAY_400} style={{ marginRight: 6 }} />
+                        <Text style={[styles.chipText, selectedFilter === 'EXPIRED' && styles.chipTextActive]}>Expired</Text>
                     </TouchableOpacity>
                 </View>
 
@@ -747,6 +1717,20 @@ const AddEditForm = ({ product, handleSave, handleCancel, handleDelete, handleSt
     const [sku, setSku] = useState(product ? product.sku : '');
     const [price, setPrice] = useState(product ? product.price.toString() : '');
     const [quantity, setQuantity] = useState(product ? product.quantity.toString() : '');
+    // Expiry status and expiration date handling
+    // expiryStatus: null | 'ABOUT_TO_EXPIRE' | 'EXPIRED'
+    const computeInitialExpiry = () => {
+        if (!product || !product.expiration_date) return null;
+        const d = new Date(product.expiration_date);
+        if (isNaN(d)) return null;
+        const diff = Math.ceil((d - new Date()) / (1000 * 60 * 60 * 24));
+        if (diff < 0) return 'EXPIRED';
+        if (diff <= 7) return 'ABOUT_TO_EXPIRE';
+        return null;
+    };
+    const [expiryStatus, setExpiryStatus] = useState(computeInitialExpiry()); // null | 'ABOUT_TO_EXPIRE' | 'EXPIRED'
+    // Track the effective expiration_date we will save (ISO string or null)
+    const [expirationDate, setExpirationDate] = useState(product ? (product.expiration_date || null) : null);
     
     const handleFormSave = useCallback(() => {
         // Validation checks
@@ -778,6 +1762,8 @@ const AddEditForm = ({ product, handleSave, handleCancel, handleDelete, handleSt
             sku: sku.trim(),
             price: priceNum,
             quantity: quantityNum,
+            // expiration_date is passed through when set; otherwise null
+            expiration_date: expirationDate || null,
         };
         if
         (isEdit) {
@@ -824,9 +1810,9 @@ const AddEditForm = ({ product, handleSave, handleCancel, handleDelete, handleSt
 
         // Remove Receipt and Loss/Damage from inline types per request; Receipt becomes an overview flow
         const titleMap = {
-            SALE: 'Sale',
-            ADJUSTMENT_MANUAL: 'Manual Adj',
-            ADJUSTMENT_COUNT: 'Stock Count',
+            SALE: { label: 'Sale', icon: <Ionicons name="cart-outline" size={16} color={PRIMARY_BLUE} style={{ marginRight: 4 }} /> },
+            ADJUSTMENT_MANUAL: { label: 'Manual Adj', icon: <Ionicons name="build-outline" size={16} color={SECONDARY_BLUE} style={{ marginRight: 4 }} /> },
+            ADJUSTMENT_COUNT: { label: 'Stock Count', icon: <Ionicons name="calculator-outline" size={16} color={ACCENT_GREEN} style={{ marginRight: 4 }} /> },
         };
 
         const quantityLabel = type === 'ADJUSTMENT_COUNT'
@@ -874,8 +1860,9 @@ const AddEditForm = ({ product, handleSave, handleCancel, handleDelete, handleSt
                 </View>
                 <View style={styles.transactionTypeContainer}>
                     {Object.keys(titleMap).map(k => (
-                        <TouchableOpacity key={k} style={[styles.chipTransaction, type === k && styles.chipTransactionActive]} onPress={() => setType(k)}>
-                            <Text style={[styles.chipTransactionText, type === k && styles.chipTransactionTextActive]}>{titleMap[k]}</Text>
+                        <TouchableOpacity key={k} style={[styles.chipTransaction, type === k && styles.chipTransactionActive, { flexDirection: 'row', alignItems: 'center', gap: 4 }]} onPress={() => setType(k)}>
+                            {titleMap[k].icon}
+                            <Text style={[styles.chipTransactionText, type === k && styles.chipTransactionTextActive]}>{titleMap[k].label}</Text>
                         </TouchableOpacity>
                     ))}
                 </View>
@@ -925,67 +1912,116 @@ const AddEditForm = ({ product, handleSave, handleCancel, handleDelete, handleSt
 'Fill in the details below.'}</Text>
 
                 {/* Form Fields */}
-                <Text style={styles.label}>Product Name</Text>
+                <View style={{ flexDirection: 'row', gap: 16, alignItems: 'center' }}>
+                    <Ionicons name="cube-outline" size={22} color={PRIMARY_BLUE} style={{ marginBottom: 2 }} />
+                    <Text style={styles.label}>Product Name</Text>
+                </View>
                 <TextInput
                     style={styles.inputForm}
-
-                      placeholder="e.g., Premium Coffee Beans"
+                    placeholder="e.g., Premium Coffee Beans"
                     value={name}
                     onChangeText={setName}
                     autoFocus={true}
+                />
 
-   />
 
-
+                <View style={{ flexDirection: 'row', gap: 16, alignItems: 'center' }}>
+                    <Ionicons name="barcode-outline" size={22} color={SECONDARY_BLUE} style={{ marginBottom: 2 }} />
                     <Text style={styles.label}>SKU / Barcode (Optional, Auto-Generated if Empty)</Text>
-        
+                </View>
                 <TextInput
                     style={styles.inputForm}
                     placeholder="e.g., CFB-101-L"
-
-              value={sku}
-
-                      onChangeText={setSku}
-               
+                    value={sku}
+                    onChangeText={setSku}
                     autoCapitalize="characters"
                 />
 
-                <Text style={styles.label}>Unit Price ({CURRENCY_SYMBOL})</Text>
-
-             <TextInput
-
-                         style={styles.inputForm}
+                <View style={{ flexDirection: 'row', gap: 16, alignItems: 'center' }}>
+                    <Ionicons name="pricetag-outline" size={22} color={ACCENT_GREEN} style={{ marginBottom: 2 }} />
+                    <Text style={styles.label}>Unit Price ({CURRENCY_SYMBOL})</Text>
+                </View>
+                <TextInput
+                    style={styles.inputForm}
                     placeholder="0.00"
-  
                     value={price}
-
-             onChangeText={(text) => setPrice(text.replace(/[^0-9.]/g, ''))} // Allow only numbers and one decimal point
+                    onChangeText={(text) => setPrice(text.replace(/[^0-9.]/g, ''))} // Allow only numbers and one decimal point
                     keyboardType="numeric"
+                />
+                <Text style={styles.helperText}>e.g. 199.50 — include cents if necessary</Text>
 
-             />
-                <Text style={styles.helperText}>e.g.
-199.50 — include cents if necessary</Text>
-
-                <Text style={styles.label}>Current Stock Quantity</Text>
+                <View style={{ flexDirection: 'row', gap: 16, alignItems: 'center' }}>
+                    <Ionicons name="layers-outline" size={22} color={PRIMARY_BLUE} style={{ marginBottom: 2 }} />
+                    <Text style={styles.label}>Current Stock Quantity</Text>
+                </View>
                 <TextInput
                     style={styles.inputForm}
                     placeholder="0"
-
-
                     value={quantity}
-                    
                     onChangeText={(text) => setQuantity(text.replace(/[^0-9]/g, ''))} // Allow only integers
                     keyboardType="numeric"
                 />
-                <Text style={styles.helperText}>Whole number only.
-Use 0 for out of stock.</Text>
+                <Text style={styles.helperText}>Whole number only. Use 0 for out of stock.</Text>
+
+
+                {/* Expiry Status Button */}
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 10, marginBottom: 10 }}>
+                    <Ionicons name="hourglass-outline" size={22} color={WARNING_ORANGE} />
+                    <View style={{ flexDirection: 'row', gap: 8, marginLeft: 0 }}>
+                        <TouchableOpacity
+                            style={[styles.smallPill, expiryStatus === 'ABOUT_TO_EXPIRE' && { backgroundColor: WARNING_LIGHT, borderColor: WARNING_ORANGE }]}
+                            onPress={() => {
+                                if (expiryStatus === 'ABOUT_TO_EXPIRE') {
+                                    setExpiryStatus(null);
+                                    setExpirationDate(null);
+                                } else {
+                                    // choose a default of 7 days from now for "about to expire"
+                                    const d = new Date(); d.setDate(d.getDate() + 7);
+                                    setExpirationDate(d.toISOString());
+                                    setExpiryStatus('ABOUT_TO_EXPIRE');
+                                }
+                            }}
+                        >
+                            <Ionicons name="time-outline" size={16} color={WARNING_ORANGE} />
+                            <Text style={{ fontWeight: '700', color: WARNING_ORANGE, marginLeft: 4 }}>About to Expire</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                            style={[styles.smallPill, expiryStatus === 'EXPIRED' && { backgroundColor: ERROR_LIGHT, borderColor: ERROR_RED }]}
+                            onPress={() => {
+                                if (expiryStatus === 'EXPIRED') {
+                                    setExpiryStatus(null);
+                                    setExpirationDate(null);
+                                } else {
+                                    // set an expired date (yesterday)
+                                    const d = new Date(); d.setDate(d.getDate() - 1);
+                                    setExpirationDate(d.toISOString());
+                                    setExpiryStatus('EXPIRED');
+                                }
+                            }}
+                        >
+                            <Ionicons name="alert-circle-outline" size={16} color={ERROR_RED} />
+                            <Text style={{ fontWeight: '700', color: ERROR_RED, marginLeft: 4 }}>Already Expired</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+
+                {/* Show the effective expiration date when chosen */}
+                {expirationDate ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                        <Ionicons name="calendar-outline" size={16} color={GRAY_500} />
+                        <Text style={[styles.helperText, { marginTop: 0 }]}>
+                            Expires on: {new Date(expirationDate).toLocaleDateString()}
+                        </Text>
+                        <TouchableOpacity onPress={() => { setExpirationDate(null); setExpiryStatus(null); }} style={{ marginLeft: 8 }}>
+                            <Text style={[styles.cancelButtonText, { fontSize: 12 }]}>Clear</Text>
+                        </TouchableOpacity>
+                    </View>
+                ) : null}
 
                 {/* Delete Button for Edit Mode */}
                 {isEdit && (
                     <TouchableOpacity style={styles.deleteButton} onPress={confirmDelete}>
                         <Ionicons name="trash-outline" size={20} color="#FFF" style={{ marginRight: 8 }} />
-
- 
                         <Text style={styles.deleteButtonText}>Delete Product</Text>
                     </TouchableOpacity>
                 )}
@@ -1332,6 +2368,11 @@ const App = () => {
     });
 
     const setScreen = (newScreen, product = null) => { 
+        // Guard: Only administrators may open user management or system config
+        if ((newScreen === 'users' || newScreen === 'config') && state.currentUser?.role !== 'Administrator') {
+            Alert.alert('Access denied', 'Only administrators can access User Accounts.');
+            return;
+        }
         setState(prev => ({ ...prev, screen: newScreen, selectedProduct: product })); 
         // Only close menu if we are authenticated and it's currently open 
         if (state.isLoggedIn && isMenuOpen) { 
@@ -1356,7 +2397,8 @@ const App = () => {
             if (success) {
                 // Reload UI data after sync completes
                 loadData();
-                Alert.alert('Sync Complete', 'Local and remote data are now synchronized.');
+                // Do not show a blocking alert on every sync — keep sync silent to avoid interruption
+                console.log('Sync finished successfully (silent).');
             }
             // Use functional update to ensure isSyncing is set to false correctly
             setState(prev => ({ ...prev, isSyncing: false }));
@@ -1426,6 +2468,7 @@ const App = () => {
                 name: data.name,
                 price: data.price,
                 quantity: data.quantity,
+                expiration_date: data.expiration_date || null,
                 last_transaction_note: 'New Product Added',
                 updated_at: timestamp,
                 is_synced: 0, // Mark as unsynced
@@ -1433,12 +2476,12 @@ const App = () => {
             };
 
             await db.runAsync(
-                `INSERT INTO products (id, name, price, quantity, last_transaction_note, updated_at, is_synced, is_deleted) 
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
+                `INSERT INTO products (id, name, price, quantity, expiration_date, last_transaction_note, updated_at, is_synced, is_deleted) 
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
                 [
                     productToInsert.id, productToInsert.name, productToInsert.price, 
-                    productToInsert.quantity, productToInsert.last_transaction_note, 
-                    productToInsert.updated_at, productToInsert.is_synced, productToInsert.is_deleted
+                    productToInsert.quantity, productToInsert.expiration_date,
+                    productToInsert.last_transaction_note, productToInsert.updated_at, productToInsert.is_synced, productToInsert.is_deleted
                 ]
             );
 
@@ -1481,10 +2524,10 @@ const App = () => {
 
             await db.runAsync(
                 `UPDATE products 
-                 SET name = ?, price = ?, quantity = ?, last_transaction_note = ?, updated_at = ?, is_synced = 0 
+                 SET name = ?, price = ?, quantity = ?, expiration_date = ?, last_transaction_note = ?, updated_at = ?, is_synced = 0 
                  WHERE id = ?;`,
                 [
-                    editedData.name, editedData.price, editedData.quantity, note, 
+                    editedData.name, editedData.price, editedData.quantity, editedData.expiration_date || null, note, 
                     timestamp, editedData.id
                 ]
             );
@@ -1742,6 +2785,22 @@ const App = () => {
                     /> 
                 ); 
             
+            case 'report':
+                return (<ReportScreen products={state.products} />);
+            case 'stockHistory':
+                return (<StockHistoryScreen db={dbRef.current} />);
+            case 'users':
+                return (<UsersScreen db={dbRef.current} setCurrentUser={(u)=>setState(prev=>({...prev, currentUser: u}))} currentUser={state.currentUser} />);
+            case 'recentSales':
+                return (<RecentSalesScreen db={dbRef.current} />);
+            case 'expiringItems':
+                return (<ExpiringItemsScreen db={dbRef.current} onUpdatedExpiration={loadData} />);
+            case 'productDetails':
+                return (<ProductDetailsScreen product={state.selectedProduct} db={dbRef.current} setScreen={setScreen} />);
+            case 'config':
+                return (<SystemConfigScreen db={dbRef.current} />);
+            case 'syncQueue':
+                return (<SyncQueueScreen db={dbRef.current} />);
             default: 
                 return <Text>Loading...</Text>; 
         } 
@@ -1752,6 +2811,14 @@ const App = () => {
         if (state.screen === 'inventoryList') return 'Inventory List'; 
         if (state.screen === 'add') return 'Add Product'; 
         if (state.screen === 'edit') return 'Edit Product';
+        if (state.screen === 'report') return 'Inventory Report';
+        if (state.screen === 'stockHistory') return 'Stock History';
+        if (state.screen === 'users') return 'User Accounts';
+        if (state.screen === 'recentSales') return 'Recent Sales';
+        if (state.screen === 'expiringItems') return 'Expiring Items';
+        if (state.screen === 'productDetails') return 'Product Details';
+        if (state.screen === 'config') return 'System Configuration';
+        if (state.screen === 'syncQueue') return 'Sync Queue';
         return 'CIMS'; 
     }, [state.screen]);
 
@@ -1760,12 +2827,21 @@ const App = () => {
         if (state.screen === 'inventoryList') return 'list-outline'; 
         if (state.screen === 'add') return 'add-circle-outline'; 
         if (state.screen === 'edit') return 'create-outline'; 
+        if (state.screen === 'report') return 'document-text-outline';
+        if (state.screen === 'stockHistory') return 'time-outline';
+        if (state.screen === 'users') return 'people-outline';
+        if (state.screen === 'recentSales') return 'receipt-outline';
+        if (state.screen === 'expiringItems') return 'alert-circle-outline';
+        if (state.screen === 'productDetails') return 'cube-outline';
+        if (state.screen === 'config') return 'cog-outline';
+        if (state.screen === 'syncQueue') return 'list-circle-outline';
         return 'home-outline'; 
     }, [state.screen]);
 
 
     // --- Main Render Structure (from DRAFT 1) ---
     return (
+        <SafeAreaProvider>
         <View style={styles.fullScreen}>
             <RNStatusBar style="light" backgroundColor={DARK_BLUE} />
 
@@ -1779,16 +2855,19 @@ const App = () => {
                          <Ionicons name={headerIconName} size={20} color="#FFF" style={{ marginRight: 8 }} />
                         <Text style={styles.headerTitle}>{headerTitle}</Text>
                     </View>
-                    <View style={styles.statusIndicator}>
+                    <View style={styles.statusIndicator} accessible accessibilityRole="text" accessibilityLabel={state.isSyncing ? 'Synchronizing' : 'Offline'} accessibilityLiveRegion={state.isSyncing ? 'polite' : 'none'}>
                         <Ionicons 
                             name={state.isSyncing ? 'sync' : 'cloud-offline-outline'} 
                             size={20} 
                             color={state.isSyncing ? WARNING_ORANGE : '#FFF'} 
-                            style={{ marginRight: 5 }}
+                            style={{ marginRight: state.isSyncing ? 8 : 0 }}
                         />
-                        <Text style={[styles.statusText, state.isSyncing && { color: WARNING_ORANGE }]}>
-                            {state.isSyncing ? 'SYNCING...' : 'OFFLINE'}
-                        </Text>
+                        {/* Show textual status only when syncing; when offline we display only the icon */}
+                        {state.isSyncing ? (
+                            <Text style={[styles.statusText, { color: WARNING_ORANGE }]}>
+                                SYNCING...
+                            </Text>
+                        ) : null}
                     </View>
                     {/* Debug: Export DB button (visible when logged in) */}
                     <TouchableOpacity onPress={handleExportDb} style={[styles.menuButton, { marginLeft: 8 }]}> 
@@ -1798,6 +2877,35 @@ const App = () => {
                     <TouchableOpacity onPress={handleShareDb} style={[styles.menuButton, { marginLeft: 8 }]}> 
                         <Ionicons name="share-social-outline" size={22} color="#FFF" />
                     </TouchableOpacity>
+                </View>
+            )}
+
+            {/* Quick actions toolbar (business-focused for fast access) */}
+            {state.isLoggedIn && (
+                <View style={styles.quickActionsBar}>
+                    <ReusableButton type="small" style={styles.quickAction} accessibilityLabel="Synchronize data" accessibilityHint="Run manual sync of local changes" onPress={() => handleSync()}>
+                        <Ionicons name="cloud-upload-outline" size={18} color="#FFF" />
+                    </ReusableButton>
+                    <ReusableButton type="small" style={styles.quickAction} accessibilityLabel="Inventory report" accessibilityHint="Open inventory report" onPress={() => setScreen('report')}>
+                        <Ionicons name="document-text-outline" size={18} color="#FFF" />
+                    </ReusableButton>
+                    <ReusableButton type="small" style={styles.quickAction} accessibilityLabel="Stock history" accessibilityHint="Open stock history" onPress={() => setScreen('stockHistory')}>
+                        <Ionicons name="time-outline" size={18} color="#FFF" />
+                    </ReusableButton>
+                    {state.currentUser?.role === 'Administrator' ? (
+                        <ReusableButton type="small" style={styles.quickAction} accessibilityLabel="User accounts" accessibilityHint="Open user management" onPress={() => setScreen('users')}>
+                            <Ionicons name="people-outline" size={18} color="#FFF" />
+                        </ReusableButton>
+                    ) : (
+                        // show a disabled / informative pill for non-admins
+                        <View style={[styles.quickAction, { opacity: 0.45, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, backgroundColor: 'rgba(255,255,255,0.06)' }] }>
+                            <Ionicons name="people-outline" size={18} color="#FFF" />
+                        </View>
+                    )}
+                    <ReusableButton type="primary" style={[styles.quickAction, styles.quickActionPrimary]} accessibilityLabel="Add product" accessibilityHint="Create a new product" onPress={() => setScreen('add')}>
+                        <Ionicons name="add" size={16} color="#FFF" />
+                        <Text style={{ color: '#FFF', marginLeft: 8, fontWeight: '700' }}>Add</Text>
+                    </ReusableButton>
                 </View>
             )}
 
@@ -1831,14 +2939,10 @@ const App = () => {
                         <Text style={styles.label}>Notes (optional)</Text>
                         <TextInput style={[styles.inputForm, { height: 70, textAlignVertical: 'top' }]} value={receiptNotes} onChangeText={setReceiptNotes} multiline />
 
+                        
                         <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginTop: 12 }}>
-                            <TouchableOpacity style={[styles.cancelButton, { marginRight: 8 }]} onPress={closeReceiptOverview}><Text style={styles.cancelButtonText}>Close</Text></TouchableOpacity>
-                            <TouchableOpacity style={styles.saveButton} onPress={() => {
-                                const q = parseInt(receiptQty || '0', 10);
-                                if (isNaN(q) || q <= 0) { Alert.alert('Invalid Quantity', 'Enter a positive whole number.'); return; }
-                                handleReceiveFromOverview(receiptModal.product.id, q, receiptNotes);
-                                setReceiptQty(''); setReceiptNotes('');
-                            }}>
+                            <TouchableOpacity style={[styles.cancelButton, { marginRight: 8 }]} onPress={closeReceiptOverview}><Text style={styles.cancelButtonText}>Cancel</Text></TouchableOpacity>
+                            <TouchableOpacity style={styles.saveButton} onPress={() => { const q = parseInt(receiptQty || '0', 10) || 0; handleReceiveFromOverview(receiptModal.product.id, q, receiptNotes); setReceiptQty(''); setReceiptNotes(''); }}>
                                 <Text style={styles.saveButtonText}>Confirm Receive</Text>
                             </TouchableOpacity>
                         </View>
@@ -1954,6 +3058,67 @@ const App = () => {
                                         {state.isSyncing ? 'Synchronizing...' : 'Sync Data'}
                                     </Text> 
                                 </TouchableOpacity>
+
+                                {/* MORE ADMIN / REPORT NAV */}
+                                <TouchableOpacity 
+                                    style={[styles.menuItem, state.screen === 'report' && styles.menuItemActive]} 
+                                    onPress={() => setScreen('report')} 
+                                > 
+                                    <Ionicons name="document-text-outline" size={24} color={state.screen === 'report' ? PRIMARY_BLUE : GRAY_500} /> 
+                                    <Text style={[styles.menuItemText, state.screen === 'report' && styles.menuItemTextActive]}> Inventory Report </Text> 
+                                </TouchableOpacity>
+
+                                <TouchableOpacity 
+                                    style={[styles.menuItem, state.screen === 'stockHistory' && styles.menuItemActive]} 
+                                    onPress={() => setScreen('stockHistory')} 
+                                > 
+                                    <Ionicons name="time-outline" size={24} color={state.screen === 'stockHistory' ? PRIMARY_BLUE : GRAY_500} /> 
+                                    <Text style={[styles.menuItemText, state.screen === 'stockHistory' && styles.menuItemTextActive]}> Stock History </Text> 
+                                </TouchableOpacity>
+
+                                <TouchableOpacity 
+                                    style={[styles.menuItem, state.screen === 'recentSales' && styles.menuItemActive]} 
+                                    onPress={() => setScreen('recentSales')} 
+                                > 
+                                    <Ionicons name="receipt-outline" size={24} color={state.screen === 'recentSales' ? PRIMARY_BLUE : GRAY_500} /> 
+                                    <Text style={[styles.menuItemText, state.screen === 'recentSales' && styles.menuItemTextActive]}> Recent Sales </Text> 
+                                </TouchableOpacity>
+
+                                <TouchableOpacity 
+                                    style={[styles.menuItem, state.screen === 'expiringItems' && styles.menuItemActive]} 
+                                    onPress={() => setScreen('expiringItems')} 
+                                > 
+                                    <Ionicons name="alert-circle-outline" size={24} color={state.screen === 'expiringItems' ? PRIMARY_BLUE : GRAY_500} /> 
+                                    <Text style={[styles.menuItemText, state.screen === 'expiringItems' && styles.menuItemTextActive]}> Expiring Items </Text> 
+                                </TouchableOpacity>
+
+                                <TouchableOpacity 
+                                    style={[styles.menuItem, state.screen === 'syncQueue' && styles.menuItemActive]} 
+                                    onPress={() => setScreen('syncQueue')} 
+                                > 
+                                    <Ionicons name="list-circle-outline" size={24} color={state.screen === 'syncQueue' ? PRIMARY_BLUE : GRAY_500} /> 
+                                    <Text style={[styles.menuItemText, state.screen === 'syncQueue' && styles.menuItemTextActive]}> Sync Queue </Text> 
+                                </TouchableOpacity>
+
+                                {state.currentUser?.role === 'Administrator' && (
+                                    <TouchableOpacity 
+                                        style={[styles.menuItem, state.screen === 'config' && styles.menuItemActive]} 
+                                        onPress={() => setScreen('config')} 
+                                    > 
+                                        <Ionicons name="cog-outline" size={24} color={state.screen === 'config' ? PRIMARY_BLUE : GRAY_500} /> 
+                                        <Text style={[styles.menuItemText, state.screen === 'config' && styles.menuItemTextActive]}> System Config </Text> 
+                                    </TouchableOpacity>
+                                )}
+
+                                {state.currentUser?.role === 'Administrator' && (
+                                    <TouchableOpacity 
+                                        style={[styles.menuItem, state.screen === 'users' && styles.menuItemActive]} 
+                                        onPress={() => setScreen('users')} 
+                                    > 
+                                        <Ionicons name="people-outline" size={24} color={state.screen === 'users' ? PRIMARY_BLUE : GRAY_500} /> 
+                                        <Text style={[styles.menuItemText, state.screen === 'users' && styles.menuItemTextActive]}> User Accounts </Text> 
+                                    </TouchableOpacity>
+                                )}
                             </View>
                         </View>
                         
@@ -1968,6 +3133,7 @@ const App = () => {
 
             <StatusBar style="light" />
         </View>
+        </SafeAreaProvider>
     );
 };
 
@@ -1994,7 +3160,7 @@ const styles = StyleSheet.create({
     },
     // --- Header ---
     header: {
-        paddingTop: RNStatusBar.currentHeight + 12 || 40,
+        paddingTop: (RNStatusBar?.currentHeight || 20) + 12,
         paddingBottom: 14,
         paddingHorizontal: 15,
         backgroundColor: PRIMARY_BLUE,
@@ -2044,6 +3210,31 @@ const styles = StyleSheet.create({
         fontWeight: '600',
         color: PURE_WHITE,
         letterSpacing: 0.5,
+    },
+    // Quick actions toolbar under header
+    quickActionsBar: {
+        flexDirection: 'row',
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+        backgroundColor: 'rgba(11,61,145,0.95)',
+        alignItems: 'center',
+        gap: 8,
+        justifyContent: 'flex-start',
+        borderBottomWidth: 0.5,
+        borderBottomColor: 'rgba(255,255,255,0.06)'
+    },
+    quickAction: {
+        marginRight: 8,
+        borderRadius: 8,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        backgroundColor: 'rgba(255,255,255,0.12)',
+        flexDirection: 'row',
+        alignItems: 'center',
+    },
+    quickActionPrimary: {
+        backgroundColor: ACCENT_GREEN,
+        paddingHorizontal: 12,
     },
     // --- Side Menu ---
     menuBackdrop: {
@@ -2507,6 +3698,22 @@ const styles = StyleSheet.create({
         borderColor: ERROR_RED,
         borderWidth: 2,
     },
+    productCardExpired: {
+        borderColor: ERROR_RED,
+        borderWidth: 2,
+        backgroundColor: '#FFF1F1',
+    },
+    productCardExpiredRibbon: {
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        bottom: 0,
+        width: 8,
+        backgroundColor: ERROR_RED,
+        borderTopLeftRadius: 16,
+        borderBottomLeftRadius: 16,
+        zIndex: 3,
+    },
     cardContent: {
         padding: 14,
     },
@@ -2517,8 +3724,8 @@ const styles = StyleSheet.create({
         marginBottom: 12,
     },
     productName: {
-        fontSize: 17,
-        fontWeight: '700',
+        fontSize: 18,
+        fontWeight: '800',
         color: DARK_BLUE,
         marginBottom: 4,
         flex: 1,
@@ -2529,8 +3736,8 @@ const styles = StyleSheet.create({
         fontWeight: '500',
     },
     productPrice: {
-        fontSize: 24,
-        fontWeight: '800',
+        fontSize: 22,
+        fontWeight: '900',
         color: ACCENT_GREEN,
     },
     productDetailsRow: {
@@ -2615,11 +3822,11 @@ const styles = StyleSheet.create({
         paddingVertical: 14,
         paddingHorizontal: 22,
         borderRadius: 32,
-        shadowColor: PRIMARY_BLUE,
-        shadowOffset: { width: 0, height: 8 },
+        shadowColor: '#0B3D91',
+        shadowOffset: { width: 0, height: 12 },
         shadowOpacity: 0.35,
-        shadowRadius: 14,
-        elevation: 12,
+        shadowRadius: 20,
+        elevation: 18,
     },
     fabLabel: {
         color: PURE_WHITE,
@@ -2661,6 +3868,167 @@ const styles = StyleSheet.create({
         color: '#000',
         height: 50,
         fontWeight: '500',
+    },
+    smallPill: {
+        paddingVertical: 8,
+        paddingHorizontal: 12,
+        borderRadius: 12,
+        borderWidth: 1.25,
+        borderColor: GRAY_200,
+        backgroundColor: PURE_WHITE,
+        marginBottom: 6,
+    },
+    tagChip: {
+        backgroundColor: '#F7FBFF',
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: 8,
+        borderWidth: 0.5,
+        borderColor: '#E6F1FF',
+        minWidth: 80,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    expiryBadge: {
+        paddingVertical: 6,
+        paddingHorizontal: 10,
+        borderRadius: 12,
+        borderWidth: 0.5,
+        borderColor: 'rgba(0,0,0,0.06)',
+        alignItems: 'center',
+        justifyContent: 'center',
+        minWidth: 84,
+    },
+    expiryCard: {
+        shadowColor: 'rgba(6,21,52,0.08)',
+        shadowOffset: { width: 0, height: 8 },
+        shadowOpacity: 0.08,
+        shadowRadius: 18,
+        elevation: 8,
+        borderWidth: 0,
+    },
+    expiryCardExpired: {
+        borderColor: ERROR_RED,
+        borderWidth: 1.5,
+        backgroundColor: '#FFF1F1',
+    },
+    expiryAvatar: {
+        width: 56,
+        height: 56,
+        borderRadius: 14,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: 0.5,
+        borderColor: 'rgba(15,23,42,0.06)'
+    },
+    expiryAvatarText: {
+        fontSize: 18,
+        fontWeight: '900',
+    },
+    progressBarOuter: {
+        height: 8,
+        backgroundColor: '#F1F5F9',
+        borderRadius: 6,
+        overflow: 'hidden',
+    },
+    progressBarInner: {
+        height: '100%',
+        borderRadius: 6,
+    },
+    badgeText: {
+        fontSize: 12,
+        fontWeight: '800',
+        letterSpacing: 0.3,
+    },
+    // subtle card for grouped column content (Master attributes / Inventory metrics)
+    columnCard: {
+        backgroundColor: '#FBFDFF',
+        padding: 12,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: '#EFF6FF',
+        marginTop: 8,
+    },
+    // Product details styling
+    detailOuter: {
+        backgroundColor: PURE_WHITE,
+        borderRadius: 14,
+        padding: 16,
+        borderWidth: 1.5,
+        borderColor: GRAY_200,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 8 },
+        shadowOpacity: 0.06,
+        shadowRadius: 18,
+        elevation: 6,
+        marginBottom: 12,
+    },
+    detailCard: {
+        width: '100%',
+        backgroundColor: 'transparent'
+    },
+    detailColumns: {
+        flexDirection: 'row',
+        gap: 14,
+    },
+    detailLeft: {
+        flex: 1.05,
+        minWidth: 180,
+        paddingRight: 6,
+    },
+    detailRight: {
+        flex: 0.95,
+        paddingLeft: 10,
+        borderLeftWidth: 0.3,
+        borderLeftColor: 'rgba(15,23,42,0.04)',
+        marginLeft: 6,
+    },
+    metricRow: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        gap: 8,
+    },
+    metricCard: {
+        flex: 1,
+        alignItems: 'center',
+        paddingVertical: 10,
+        paddingHorizontal: 8,
+        borderRadius: 10,
+        backgroundColor: '#F8FAFC',
+        borderWidth: 1,
+        borderColor: '#EEF2FF',
+        marginRight: 6,
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+    },
+    metricValue: {
+        fontSize: 18,
+        fontWeight: '800',
+        color: DARK_BLUE,
+    },
+    metricLabel: {
+        fontSize: 11,
+        color: GRAY_500,
+        marginTop: 6,
+        fontWeight: '700'
+    },
+    metricIconWrap: {
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        backgroundColor: '#F6FBFF',
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: 0.5,
+        borderColor: '#ECF6FF',
+        marginRight: 10,
+    },
+    fieldError: {
+        color: ERROR_RED,
+        fontSize: 12,
+        marginTop: 6,
+        marginLeft: 4,
+        fontWeight: '700',
     },
     helperText: {
         fontSize: 12,
@@ -2729,6 +4097,37 @@ const styles = StyleSheet.create({
         color: PURE_WHITE,
         fontSize: 15,
         fontWeight: '700',
+    },
+
+    productDetailFooter: {
+        flexDirection: 'row',
+        justifyContent: 'flex-end',
+        marginTop: 20,
+        paddingHorizontal: 4,
+        paddingBottom: 8,
+        // Add extra bottom spacing so buttons don't get hidden behind nav bars
+        paddingTop: 8,
+    },
+    productDetailStickyFooter: {
+        position: 'absolute',
+        left: 12,
+        right: 12,
+        bottom: 12,
+        borderTopWidth: 0.5,
+        borderTopColor: '#EEF6FF',
+        backgroundColor: PURE_WHITE,
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+        borderRadius: 14,
+        // Keep footer content aligned to the right
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'flex-end',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: -6 },
+        shadowOpacity: 0.06,
+        shadowRadius: 14,
+        elevation: 12,
     },
     // --- Stock Operation Specific Styles (from DRAFT 1) ---
     productSelectRow: {

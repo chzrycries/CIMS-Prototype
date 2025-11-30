@@ -6,7 +6,7 @@ import * as FileSystem from 'expo-file-system';
 
 // Constants
 const DATABASE_NAME = 'MySystemDB.db';
-const DATABASE_VERSION = 3;
+const DATABASE_VERSION = 11;
 
 let dbInstance = null;
 
@@ -116,12 +116,168 @@ export async function initializeDatabase(db) {
                     if (parseInt(count, 10) === 0) {
                         await db.runAsync(`INSERT INTO users (username, password, role, security_question, security_answer) VALUES (?, ?, ?, ?, ?);`, ['admin', 'password123', 'Administrator', 'What is our cooperative name?', 'cooperative']);
                         await db.runAsync(`INSERT INTO users (username, password, role, security_question, security_answer) VALUES (?, ?, ?, ?, ?);`, ['staff', 'staffpass', 'Staff', 'What is my staff code?', 'staff']);
+                    } else {
+                        // Ensure admin exists on older DBs — add if missing (non-destructive)
+                        try {
+                            const adminRow = await db.getFirstAsync(`SELECT username FROM users WHERE username = 'admin';`);
+                            if (!adminRow) {
+                                await db.runAsync(`INSERT OR REPLACE INTO users (username, password, role, security_question, security_answer) VALUES (?, ?, ?, ?, ?);`, ['admin', 'password123', 'Administrator', 'What is our cooperative name?', 'cooperative']);
+                                console.log('Inserted fallback admin account (username: admin / password: password123)');
+                            }
+                        } catch (e) {
+                            // ignore
+                        }
                     }
                 } catch (e) {
                     console.warn('Failed to seed users table:', e?.message || e);
                 }
 
                 currentVersion = 3;
+            }
+
+            // Migration to v4: add undo_entries table to persist per-product undo history
+            if (currentVersion < 4) {
+                console.log('Migrating: Creating undo_entries table (v4).');
+                await db.execAsync(`
+                    CREATE TABLE IF NOT EXISTS undo_entries (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        product_id TEXT NOT NULL,
+                        type TEXT NOT NULL,
+                        prev_snapshot TEXT,
+                        tx_id TEXT,
+                        note TEXT,
+                        timestamp TEXT NOT NULL,
+                        undone INTEGER NOT NULL DEFAULT 0,
+                        FOREIGN KEY(product_id) REFERENCES products(id)
+                    );
+                `);
+                await db.execAsync(`CREATE INDEX IF NOT EXISTS idx_undo_product_ts ON undo_entries(product_id, timestamp);`);
+                currentVersion = 4;
+            }
+
+            // Migration to v5: add sales and sale_items tables for recording sales/receipts
+            if (currentVersion < 5) {
+                console.log('Migrating: Creating sales and sale_items tables (v5).');
+                await db.execAsync(`
+                    CREATE TABLE IF NOT EXISTS sales (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        timestamp TEXT NOT NULL,
+                        total REAL NOT NULL DEFAULT 0,
+                        cashier TEXT,
+                        note TEXT,
+                        is_synced INTEGER NOT NULL DEFAULT 0
+                    );
+                `);
+                await db.execAsync(`
+                    CREATE TABLE IF NOT EXISTS sale_items (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        sale_id TEXT NOT NULL,
+                        product_id TEXT NOT NULL,
+                        quantity INTEGER NOT NULL,
+                        price REAL NOT NULL,
+                        FOREIGN KEY(sale_id) REFERENCES sales(id),
+                        FOREIGN KEY(product_id) REFERENCES products(id)
+                    );
+                `);
+                await db.execAsync(`CREATE INDEX IF NOT EXISTS idx_sales_ts ON sales(timestamp);`);
+                currentVersion = 5;
+            }
+
+            // Migration to v6: suppliers table and add supplier_id to products
+            if (currentVersion < 6) {
+                console.log('Migrating: Creating suppliers table and adding supplier_id to products (v6).');
+                await db.execAsync(`
+                    CREATE TABLE IF NOT EXISTS suppliers (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        name TEXT NOT NULL,
+                        contact TEXT,
+                        address TEXT,
+                        notes TEXT,
+                        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    );
+                `);
+                // Add supplier_id column to products if not present
+                try {
+                    await db.execAsync(`ALTER TABLE products ADD COLUMN supplier_id TEXT;`);
+                } catch (e) {
+                    // Older SQLite may throw if column exists — ignore
+                }
+                await db.execAsync(`CREATE INDEX IF NOT EXISTS idx_product_supplier ON products(supplier_id);`);
+                currentVersion = 6;
+            }
+
+            // Migration to v7: add expiration_date column and expirations index
+            if (currentVersion < 7) {
+                console.log('Migrating: Adding expiration_date to products (v7).');
+                try {
+                    await db.execAsync(`ALTER TABLE products ADD COLUMN expiration_date TEXT;`);
+                } catch (e) {
+                    // ignore if exists
+                }
+                await db.execAsync(`CREATE INDEX IF NOT EXISTS idx_products_expiration ON products(expiration_date);`);
+                currentVersion = 7;
+            }
+
+            // Migration to v8: add config (key/value) table for system settings
+            if (currentVersion < 8) {
+                console.log('Migrating: Creating config table (v8).');
+                await db.execAsync(`
+                    CREATE TABLE IF NOT EXISTS config (
+                        key TEXT PRIMARY KEY NOT NULL,
+                        value TEXT,
+                        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    );
+                `);
+                currentVersion = 8;
+            }
+
+            // Migration to v9: add backups table for recording local backups
+            if (currentVersion < 9) {
+                console.log('Migrating: Creating backups table (v9).');
+                await db.execAsync(`
+                    CREATE TABLE IF NOT EXISTS backups (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        path TEXT NOT NULL,
+                        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    );
+                `);
+                currentVersion = 9;
+            }
+
+            // Migration to v10: add sync_queue for queued sync work management
+            if (currentVersion < 10) {
+                console.log('Migrating: Creating sync_queue (v10).');
+                await db.execAsync(`
+                    CREATE TABLE IF NOT EXISTS sync_queue (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        item_type TEXT NOT NULL,
+                        item_id TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        payload TEXT,
+                        status TEXT NOT NULL DEFAULT 'PENDING',
+                        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    );
+                `);
+                await db.execAsync(`CREATE INDEX IF NOT EXISTS idx_sync_queue_status ON sync_queue(status);`);
+                currentVersion = 10;
+            }
+
+            // Migration to v11: anomalies table for detected inventory anomalies / flags
+            if (currentVersion < 11) {
+                console.log('Migrating: Creating anomalies table (v11).');
+                await db.execAsync(`
+                    CREATE TABLE IF NOT EXISTS anomalies (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        product_id TEXT NOT NULL,
+                        type TEXT NOT NULL,
+                        score REAL NOT NULL DEFAULT 0,
+                        details TEXT,
+                        resolved INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    );
+                `);
+                await db.execAsync(`CREATE INDEX IF NOT EXISTS idx_anomalies_product ON anomalies(product_id);`);
+                currentVersion = 11;
             }
 
             // Finally, set the user_version to the target DATABASE_VERSION
@@ -285,5 +441,109 @@ export async function exportDatabaseAsJSON(filename) {
     } catch (e) {
         console.error('Failed to export DB as JSON:', e);
         throw e;
+    }
+}
+
+/**
+ * Import DB content from a JSON file created by exportDatabaseAsJSON
+ * The JSON should be an object with named arrays for tables, e.g. { products: [...], sales: [...], sale_items: [...], ... }
+ * This performs a best-effort upsert within a single transaction when possible.
+ * @param {string} uri Absolute URI to JSON file (FileSystem.documentDirectory + filename)
+ */
+export async function importDatabaseFromJSON(uri) {
+    try {
+        const jsonStr = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.UTF8 });
+        const payload = JSON.parse(jsonStr || '{}');
+        const db = await getDbConnection();
+        if (!db) throw new Error('DB connection not available');
+
+        await db.withTransactionAsync(async () => {
+            // Import products
+            if (Array.isArray(payload.products)) {
+                for (const p of payload.products) {
+                    // Upsert (simple approach): try update, if no changes then insert
+                    try {
+                        await db.runAsync(`UPDATE products SET name = ?, price = ?, quantity = ?, sku = ?, last_transaction_note = ?, updated_at = ?, is_synced = ?, is_deleted = ?, supplier_id = ?, expiration_date = ? WHERE id = ?;`, [p.name, p.price, p.quantity, p.sku, p.last_transaction_note, p.updated_at, p.is_synced || 0, p.is_deleted || 0, p.supplier_id || null, p.expiration_date || null, p.id]);
+                        const found = await db.getFirstAsync(`SELECT id FROM products WHERE id = ?;`, [p.id]);
+                        if (!found) {
+                            await db.runAsync(`INSERT INTO products (id, name, price, quantity, sku, last_transaction_note, updated_at, is_synced, is_deleted, supplier_id, expiration_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`, [p.id, p.name, p.price, p.quantity, p.sku, p.last_transaction_note, p.updated_at || (new Date()).toISOString(), p.is_synced || 0, p.is_deleted || 0, p.supplier_id || null, p.expiration_date || null]);
+                        }
+                    } catch (e) {
+                        console.warn('Failed upsert product', p?.id, e?.message || e);
+                    }
+                }
+            }
+
+            // Import suppliers
+            if (Array.isArray(payload.suppliers)) {
+                for (const s of payload.suppliers) {
+                    try {
+                        await db.runAsync(`REPLACE INTO suppliers (id, name, contact, address, notes, created_at) VALUES (?, ?, ?, ?, ?, ?);`, [s.id, s.name, s.contact || null, s.address || null, s.notes || null, s.created_at || (new Date()).toISOString()]);
+                    } catch (e) {
+                        console.warn('Failed import supplier', s?.id, e?.message || e);
+                    }
+                }
+            }
+
+            // Import sales and sale_items
+            if (Array.isArray(payload.sales)) {
+                for (const sale of payload.sales) {
+                    try {
+                        await db.runAsync(`REPLACE INTO sales (id, timestamp, total, cashier, note, is_synced) VALUES (?, ?, ?, ?, ?, ?);`, [sale.id, sale.timestamp || (new Date()).toISOString(), sale.total || 0, sale.cashier || null, sale.note || null, sale.is_synced || 0]);
+                    } catch (e) {
+                        console.warn('Failed import sale', sale?.id, e?.message || e);
+                    }
+                }
+            }
+
+            if (Array.isArray(payload.sale_items)) {
+                for (const si of payload.sale_items) {
+                    try {
+                        await db.runAsync(`REPLACE INTO sale_items (id, sale_id, product_id, quantity, price) VALUES (?, ?, ?, ?, ?);`, [si.id, si.sale_id, si.product_id, si.quantity, si.price]);
+                    } catch (e) {
+                        console.warn('Failed import sale_item', si?.id, e?.message || e);
+                    }
+                }
+            }
+
+            // Import stock_transactions if provided
+            if (Array.isArray(payload.stock_transactions)) {
+                for (const tx of payload.stock_transactions) {
+                    try {
+                        await db.runAsync(`REPLACE INTO stock_transactions (id, product_id, type, quantity_change, prev_quantity, new_quantity, note, timestamp, undone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`, [tx.id, tx.product_id, tx.type, tx.quantity_change, tx.prev_quantity, tx.new_quantity, tx.note || null, tx.timestamp || (new Date()).toISOString(), tx.undone || 0]);
+                    } catch (e) {
+                        console.warn('Failed import stock tx', tx?.id, e?.message || e);
+                    }
+                }
+            }
+
+            // Import undo_entries if provided
+            if (Array.isArray(payload.undo_entries)) {
+                for (const u of payload.undo_entries) {
+                    try {
+                        await db.runAsync(`REPLACE INTO undo_entries (id, product_id, type, prev_snapshot, tx_id, note, timestamp, undone) VALUES (?, ?, ?, ?, ?, ?, ?, ?);`, [u.id, u.product_id, u.type, u.prev_snapshot || null, u.tx_id || null, u.note || null, u.timestamp || (new Date()).toISOString(), u.undone || 0]);
+                    } catch (e) {
+                        console.warn('Failed import undo entry', u?.id, e?.message || e);
+                    }
+                }
+            }
+
+            // Import anomalies if present
+            if (Array.isArray(payload.anomalies)) {
+                for (const a of payload.anomalies) {
+                    try {
+                        await db.runAsync(`REPLACE INTO anomalies (id, product_id, type, score, details, resolved, created_at) VALUES (?, ?, ?, ?, ?, ?, ?);`, [a.id, a.product_id, a.type, a.score || 0, a.details || null, a.resolved || 0, a.created_at || (new Date()).toISOString()]);
+                    } catch (e) {
+                        console.warn('Failed import anomaly', a?.id, e?.message || e);
+                    }
+                }
+            }
+
+        });
+        console.log('Import completed from', uri);
+        return true;
+    } catch (err) {
+        console.error('Failed to import DB JSON:', err);
+        throw err;
     }
 }
